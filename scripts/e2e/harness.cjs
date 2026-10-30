@@ -580,6 +580,8 @@ function registerProtocols() {
 function resolveStartupPath(argv) {
   const lastArg = argv[argv.length - 1];
   if (!lastArg || lastArg === '.') return null;
+  // 白名单虚拟根页（与 main.ts v4.0.1000 同步）
+  if (lastArg === 'settings://' || lastArg === 'objects://') return lastArg;
   try {
     const st = fs.statSync(lastArg);
     if (st.isDirectory()) return lastArg;

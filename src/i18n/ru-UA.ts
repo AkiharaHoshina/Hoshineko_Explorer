@@ -171,6 +171,7 @@ const ruUA = {
   'properties.edit_permissions': 'Изменить права',
   'properties.apply': 'Применить',
   'properties.mode_hint': '3 восьмеричные цифры, напр. 755',
+  'properties.executable': 'Выполнять как программу',
   'properties.type': 'Тип:',
   'properties.directory': 'Каталог',
   'properties.size_unavailable': 'Размер недоступен',

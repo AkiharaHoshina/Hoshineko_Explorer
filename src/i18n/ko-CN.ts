@@ -130,6 +130,7 @@ const koCN = {
   'properties.edit_permissions': '권한 변경',
   'properties.apply': '적용',
   'properties.mode_hint': '8진수 3자리 (예: 755)',
+  'properties.executable': '프로그램으로 실행',
   'properties.type': '유형:',
   'properties.directory': '디렉토리',
   'properties.size_unavailable': '크기를 가져올 수 없음',

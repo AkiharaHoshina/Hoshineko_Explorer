@@ -395,6 +395,12 @@ async function resolveStartupPath(argv: string[]): Promise<string | null> {
     return null;
   }
 
+  // 白名单虚拟根页（v4.0.1000）：侧边栏右键「在新窗口打开」以虚拟路径
+  // 作为启动参数，主进程不能 stat，直接原样交给渲染端的启动导航
+  if (lastArg === 'settings://' || lastArg === 'objects://') {
+    return lastArg;
+  }
+
   try {
     if (path.isAbsolute(lastArg)) {
       const stats = await fs.stat(lastArg);

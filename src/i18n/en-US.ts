@@ -140,6 +140,7 @@ const enUS = {
   'properties.edit_permissions': 'Change Permissions',
   'properties.apply': 'Apply',
   'properties.mode_hint': '3 octal digits, e.g. 755',
+  'properties.executable': 'Execute as program',
   'properties.type': 'Type:',
   'properties.directory': 'Directory',             //不知所谓
   'properties.size_unavailable': 'Size unavailable',

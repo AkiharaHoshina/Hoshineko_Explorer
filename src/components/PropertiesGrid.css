@@ -44,3 +44,33 @@
   gap: 8px;
   min-width: 0;
 }
+
+/* 「作为程序执行」开关：展示型 md-switch，交互由外层 role=switch 接管。
+   网格整体 align-items: baseline，开关行需要单独按中心对齐——
+   否则文本基线贴着开关底部，视觉上下不居中 */
+.properties-grid-label--center {
+  align-self: center;
+}
+
+.properties-grid-exec {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  min-width: 0;
+}
+
+.properties-exec-switch {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  outline-offset: 2px;
+}
+
+.properties-exec-switch md-switch {
+  pointer-events: none;
+}
+
+.properties-exec-switch[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}

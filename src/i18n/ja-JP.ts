@@ -129,6 +129,7 @@ const jaJP = {
   'properties.edit_permissions': '権限を変更',
   'properties.apply': '適用',
   'properties.mode_hint': '8 進数 3 桁（例: 755）',
+  'properties.executable': 'プログラムとして実行',
   'properties.type': '種類:',
   'properties.directory': 'フォルダー',
   'properties.size_unavailable': 'サイズを取得できません',

@@ -168,6 +168,7 @@ const ukUA = {
   'properties.edit_permissions': 'Змінити права',
   'properties.apply': 'Застосувати',
   'properties.mode_hint': '3 вісімкові цифри, напр. 755',
+  'properties.executable': 'Виконувати як програму',
   'properties.type': 'Тип:',
   'properties.directory': 'Каталог',
   'properties.size_unavailable': 'Розмір недоступний',

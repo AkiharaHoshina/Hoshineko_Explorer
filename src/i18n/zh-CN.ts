@@ -129,6 +129,7 @@ const zhCN = {
   'properties.edit_permissions': '修改权限',
   'properties.apply': '应用',
   'properties.mode_hint': '3 位八进制，如 755',
+  'properties.executable': '作为程序执行',
   'properties.type': '类型:',
   'properties.directory': '文件夹',
   'properties.size_unavailable': '大小无法获取',

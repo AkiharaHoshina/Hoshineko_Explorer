@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { IFile } from '../types/files';
 import { Button } from './Button';
-import { OutlinedTextField } from './md';
+import type { MdSwitch as MdSwitchElement } from '@material/web/switch/switch.js';
+import { OutlinedTextField, Switch } from './md';
 import { changePermissions } from '../utils/fileOperations';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { t } from '../i18n';
@@ -23,6 +24,12 @@ interface PropertiesGridProps {
   /** 目录大小计算使用的真实路径（默认 file.path；预览面板的
    *  trash:// 虚拟路径用后端解析出的真实回收站目录） */
   sizePath?: string;
+  /**
+   * 精简模式（v4.0.1000）：只显示位置与类型（固定为「文件夹」）。
+   * 用于 settings:// / objects:// 等无文件系统元数据的虚拟根页——
+   * 大小/修改时间/权限/所有者均无意义，且不应触发目录 du 统计。
+   */
+  minimal?: boolean;
 }
 
 /**
@@ -86,7 +93,7 @@ function formatSize(bytes: number) {
  * 关闭后不发 du 请求，大小行显示「已禁用」；du 被后端杀掉/超时
  * （目录切换或超过 10s）时显示「无法获取」。
  */
-export const PropertiesGrid: React.FC<PropertiesGridProps> = ({ file, group, canEditPermissions = true, onPermissionsChanged, sizePath }) => {
+export const PropertiesGrid: React.FC<PropertiesGridProps> = ({ file, group, canEditPermissions = true, onPermissionsChanged, sizePath, minimal = false }) => {
   /** 团体模式：group 非空时走团体渲染分支（实例随 key 重建，模式恒定） */
   const isGroup = !!group && group.length > 0;
   /** 团体模式下仍保证有可用条目引用（file 可缺省，取集合首项兜底） */
@@ -118,6 +125,14 @@ export const PropertiesGrid: React.FC<PropertiesGridProps> = ({ file, group, can
   const [editingPerm, setEditingPerm] = useState(false);
   const [permValue, setPermValue] = useState('');
   const [permBusy, setPermBusy] = useState(false);
+  /** 「作为程序执行」开关的异步忙碌态（chmod 完成前禁止重复切换） */
+  const [execBusy, setExecBusy] = useState(false);
+  /** 展示型 md-switch：内部 input 移出 Tab 序，交互由外层 role=switch 接管 */
+  const execSwitchRef = useRef<MdSwitchElement | null>(null);
+  useEffect(() => {
+    const input = execSwitchRef.current?.shadowRoot?.querySelector('input') as HTMLInputElement | null | undefined;
+    if (input && input.tabIndex !== -1) input.tabIndex = -1;
+  });
 
   /** 团体模式统计的请求标识：传给后端 du，卸载时定向取消。
    *  useState 惰性初始化只执行一次（实例随 key 重建），避免渲染期调用
@@ -128,7 +143,7 @@ export const PropertiesGrid: React.FC<PropertiesGridProps> = ({ file, group, can
    *  设置关闭时不发请求；卸载/切换条目由调用方 key 重建保证，本处只防
    *  异步回填到已卸载实例。 */
   useEffect(() => {
-    if (isGroup || !single.isDirectory || !calculateDirSize) return;
+    if (minimal || isGroup || !single.isDirectory || !calculateDirSize) return;
     let cancelled = false;
     void window.electron
       ?.getDirectorySize(sizeTarget)
@@ -151,7 +166,7 @@ export const PropertiesGrid: React.FC<PropertiesGridProps> = ({ file, group, can
     return () => {
       cancelled = true;
     };
-  }, [isGroup, single.isDirectory, sizeTarget, calculateDirSize]);
+  }, [minimal, isGroup, single.isDirectory, sizeTarget, calculateDirSize]);
 
   /** 团体模式大小总和：文件直接求和，目录逐个**串行** du（后端全局
    *  单 du 并发策略——并行会互相杀死）。卸载/关闭对话框时取消并杀掉
@@ -222,6 +237,27 @@ export const PropertiesGrid: React.FC<PropertiesGridProps> = ({ file, group, can
     setPermBusy(false);
   };
 
+  /**
+   * 「作为程序执行」：普通文件且权限位已知时可用。
+   * 开 = 三类用户都加 x（chmod +x 的宽松形式）；关 = 清除三类 x 位。
+   * 成功经回调刷新父级；失败由 changePermissions 弹 toast，开关保持原值。
+   */
+  const showExecutableRow = !isGroup && canEditPermissions
+    && !single.isDirectory && single?.mode !== undefined && single?.mime !== 'inode/blockdevice';
+  const execBits = displayMode !== undefined ? displayMode & 0o111 : 0;
+  const isExecutable = execBits === 0o111;
+  const toggleExecutable = async () => {
+    if (execBusy || displayMode === undefined) return;
+    const base = displayMode & 0o777;
+    const next = isExecutable ? base & ~0o111 : base | 0o111;
+    setExecBusy(true);
+    await changePermissions(single.path, next.toString(8).padStart(3, '0'), (mode) => {
+      setDisplayMode(mode);
+      onPermissionsChanged?.();
+    });
+    setExecBusy(false);
+  };
+
   /** 团体模式的「位置」：多选集合公共父目录（首个条目的 dirname） */
   const groupLocation = isGroup
     ? (single.path.substring(0, single.path.lastIndexOf('/')) || '/')
@@ -250,6 +286,18 @@ export const PropertiesGrid: React.FC<PropertiesGridProps> = ({ file, group, can
             </span>
           )}
         </div>
+      </div>
+    );
+  }
+
+  // 精简模式：虚拟根页只有位置与类型（类型恒为文件夹）
+  if (minimal) {
+    return (
+      <div className="properties-grid">
+        <div className="properties-grid-label">{t('properties.location')}</div>
+        <div className="properties-grid-value">{single.path}</div>
+        <div className="properties-grid-label">{t('properties.type')}</div>
+        <div className="properties-grid-value">{t('properties.directory')}</div>
       </div>
     );
   }
@@ -312,6 +360,30 @@ export const PropertiesGrid: React.FC<PropertiesGridProps> = ({ file, group, can
         )
       ) : (
         <div className="properties-grid-value">{formatMode(displayMode, single.isDirectory)}</div>
+      )}
+
+      {showExecutableRow && (
+        <>
+          <div className="properties-grid-label properties-grid-label--center">{t('properties.executable')}</div>
+          <div className="properties-grid-exec">
+            <div
+              className="properties-exec-switch"
+              role="switch"
+              aria-checked={isExecutable}
+              aria-disabled={execBusy}
+              tabIndex={0}
+              onClick={() => { void toggleExecutable(); }}
+              onKeyDown={(e) => {
+                if (e.key === ' ' || e.key === 'Enter') {
+                  e.preventDefault();
+                  void toggleExecutable();
+                }
+              }}
+            >
+              <Switch ref={execSwitchRef} selected={isExecutable} />
+            </div>
+          </div>
+        </>
       )}
 
       <div className="properties-grid-label">{t('properties.owner')}</div>

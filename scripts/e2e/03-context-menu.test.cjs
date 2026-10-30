@@ -172,6 +172,36 @@ const path = require('path');
     }
   });
 
+  await h.run('03f .sh（带扩展名）只要有执行位就直接执行', async () => {
+    const dir = h.tempDir();
+    const marker = path.join(dir, 'sh-ran.txt');
+    const exe = path.join(dir, 'test.sh');
+    fs.writeFileSync(exe, `#!/bin/sh\necho ran > "${marker}"\n`);
+    fs.chmodSync(exe, 0o755);
+
+    const win = await h.createTestWindow({ argv: ['electron', dir] });
+    await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${exe}"]')`);
+
+    // 有执行位即执行（不再看扩展名/MIME）：双击 .sh 直接运行
+    await h.doubleClickEl(win, `.file-list-item[data-path="${exe}"]`);
+    {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 8000 && !fs.existsSync(marker)) {
+        await h.sleep(200);
+      }
+      h.assert.ok(fs.existsSync(marker), '带执行位的 .sh 双击应直接执行');
+    }
+
+    // 要编辑/指定程序：右键仍有「打开方式」
+    await h.rightClickEl(win, `.file-list-item[data-path="${exe}"]`);
+    await h.waitFor(win, `document.querySelectorAll('.context-menu md-list-item').length >= 1`);
+    const hasOpenWith = await h.js(
+      win,
+      `[...document.querySelectorAll('.context-menu md-list-item')].some(li => /打开方式|Open With/i.test(li.textContent ?? ''))`,
+    );
+    h.assert.strictEqual(hasOpenWith.value, true, '可执行文件的右键菜单仍应包含「打开方式」');
+  });
+
   await h.run('03e 背景右键（当前目录）菜单不含「打开方式」', async () => {
     const dir = h.tempDir();
     h.makeFileTree(dir, { 'a.txt': 'hello', 'b.txt': 'world' });

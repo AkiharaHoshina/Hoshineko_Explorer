@@ -113,6 +113,14 @@ function collapseMenuDividers(items: ContextMenuItem[]): ContextMenuItem[] {
   return result;
 }
 
+/**
+ * 无文件系统元数据的虚拟根页（设置 / 对象面板）。
+ * 属性对话框对其使用精简模式：只显示位置与类型。
+ */
+function isVirtualRootPage(path: string): boolean {
+  return path === "settings://" || path === "objects://";
+}
+
 function AppContent() {
   const {
     tabs,
@@ -254,6 +262,8 @@ function AppContent() {
 
   const [propertiesDialogOpen, setPropertiesDialogOpen] = useState(false);
   const [propertiesFile, setPropertiesFile] = useState<IFile | null>(null);
+  /** 属性对话框精简模式（settings:// / objects:// 虚拟根页只显示位置+类型） */
+  const [propertiesMinimal, setPropertiesMinimal] = useState(false);
   /** 团体属性模式：多选条目集合（长度 > 1 时展示团体摘要与大小总和） */
   const [propertiesGroup, setPropertiesGroup] = useState<IFile[] | null>(null);
 
@@ -391,13 +401,15 @@ function AppContent() {
 
   /** 固定一个已校验的目录路径到侧边栏（去重，重复时提示） */
   const pinSidebarDir = useCallback(
-    (path: string) => {
+    (path: string, displayName?: string, icon?: string) => {
       if (pinnedDirs.some((p) => p.path === path)) {
         showToast(t("sidebar.already_pinned"), "info");
         return;
       }
-      const name = path.split("/").pop() || path;
-      setPinnedDirs((prev) => [...prev, { name, path, isDir: true }]);
+      // 虚拟位置（settings:// / objects://）路径无最后一段可读名，
+      // 由调用方传入显示名与图标（v4.0.1000）
+      const name = displayName ?? (path.split("/").pop() || path);
+      setPinnedDirs((prev) => [...prev, { name, path, isDir: true, ...(icon ? { icon } : {}) }]);
     },
     [pinnedDirs, setPinnedDirs],
   );
@@ -621,12 +633,12 @@ function AppContent() {
 
   /** 追加仪表盘固定项（与仪表盘的选择器流程共用；去重，重复时提示） */
   const pinDashboardItem = useCallback(
-    (name: string, path: string, isDir: boolean) => {
+    (name: string, path: string, isDir: boolean, icon?: string) => {
       if (dashboardPinned.some((p) => p.path === path)) {
         showToast(t("dashboard.already_pinned"), "info");
         return;
       }
-      setDashboardPinned((prev) => [...prev, { name, path, isDir }]);
+      setDashboardPinned((prev) => [...prev, { name, path, isDir, ...(icon ? { icon } : {}) }]);
     },
     [dashboardPinned, setDashboardPinned],
   );
@@ -2117,9 +2129,10 @@ function AppContent() {
   }, []);
 
   /** 打开属性对话框：单条（file + group=null）或团体（file=null + 多选集合） */
-  const openPropertiesDialog = useCallback((file: IFile | null, group: IFile[] | null) => {
+  const openPropertiesDialog = useCallback((file: IFile | null, group: IFile[] | null, minimal = false) => {
     setPropertiesFile(file);
     setPropertiesGroup(group);
+    setPropertiesMinimal(minimal);
     setPropertiesDialogOpen(true);
   }, []);
 
@@ -2140,8 +2153,20 @@ function AppContent() {
         if (dirInfo?.success && dirInfo.mtime) mtime = new Date(dirInfo.mtime);
       }
       openPropertiesDialog(
-        { ...file, size: info?.size ?? file.size, mtime },
+        {
+          ...file,
+          size: info?.size ?? file.size,
+          mtime,
+          // 补全权限位与属主：侧边栏位置菜单构造的最小 IFile 没有这些
+          // 字段（v4.0.1000 起 fs:stat 一并返回）
+          ...(info?.mode !== undefined ? { mode: info.mode } : {}),
+          ...(info?.uid !== undefined ? { uid: info.uid } : {}),
+          ...(info?.gid !== undefined ? { gid: info.gid } : {}),
+          ...(info?.userName ? { userName: info.userName } : {}),
+          ...(info?.groupName ? { groupName: info.groupName } : {}),
+        },
         null,
+        isVirtualRootPage(file.path),
       );
     },
     [openPropertiesDialog],
@@ -2513,7 +2538,9 @@ function AppContent() {
             // 单选 → 单条目属性
             openPropertiesDialog(null, selectedFiles);
           } else {
-            openPropertiesDialog(item, null);
+            // 单条目属性：经 stat 补全（行内 IFile 的 mode/大小可能已过期，
+            // 例如外部 chmod 后直接看属性）
+            handlePropertiesFile(item);
           }
           closeContextMenu();
         },
@@ -2701,6 +2728,70 @@ function AppContent() {
             icon: "open_in_new",
             action: () => {
               handleSidebarNavigate("app://dashboard");
+            },
+          },
+        ];
+      }
+      // 设置 / 对象面板（v4.0.1000）：虚拟位置支持打开、新标签页、
+      // 新窗口、固定到侧边栏/仪表盘与属性；终端条目对虚拟路径无语义，
+      // 不提供
+      if (place.path === "settings://" || place.path === "objects://") {
+        const pinnedSide = pinnedDirs.some((p) => p.path === place.path);
+        const pinnedDash = dashboardPinned.some((p) => p.path === place.path);
+        return [
+          {
+            label: t("context_menu.open"),
+            icon: "open_in_new",
+            action: () => {
+              handleSidebarNavigate(place.path);
+            },
+          },
+          {
+            label: t("context_menu.open_new_tab"),
+            icon: "tab",
+            action: () => {
+              handleAddTab(place.path);
+            },
+          },
+          {
+            label: t("context_menu.open_new_window"),
+            icon: "open_in_new",
+            action: () => {
+              void window.electron.newWindow(place.path);
+            },
+          },
+          {
+            label: pinnedSide
+              ? t("context_menu.unpin_sidebar")
+              : t("context_menu.pin_sidebar"),
+            icon: "push_pin",
+            action: () => {
+              if (pinnedSide) {
+                unpinSidebarDir(place.path);
+              } else {
+                pinSidebarDir(place.path, place.name, place.icon);
+              }
+            },
+          },
+          {
+            label: pinnedDash
+              ? t("context_menu.unpin")
+              : t("context_menu.pin"),
+            icon: "push_pin",
+            action: () => {
+              if (pinnedDash) {
+                unpinDashboardItem(place.path);
+              } else {
+                pinDashboardItem(place.name, place.path, true, place.icon);
+              }
+            },
+          },
+          { divider: true, label: "", action: () => {} },
+          {
+            label: t("context_menu.properties"),
+            icon: "info",
+            action: () => {
+              void openPlaceProperties(place);
             },
           },
         ];
@@ -3291,6 +3382,7 @@ function AppContent() {
               onClose={() => setPropertiesDialogOpen(false)}
               file={propertiesFile}
               group={propertiesGroup ?? undefined}
+              minimal={propertiesMinimal}
               onPermissionsChanged={refreshActiveTab}
             />
 

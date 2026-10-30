@@ -18,6 +18,8 @@ interface PropertiesDialogProps {
     onClose: () => void;
     /** 权限修改成功后的回调（通常刷新当前目录，让列表/属性拿新 mode） */
     onPermissionsChanged?: () => void;
+    /** 精简模式：只显示位置与类型（虚拟根页，无文件系统元数据） */
+    minimal?: boolean;
 }
 
 /**
@@ -28,7 +30,7 @@ interface PropertiesDialogProps {
  * PropertiesGrid 的 group 分支（位置 + 大小总和），并在关闭
  * （open → false，网格卸载）时杀掉残留的目录统计 du 进程。
  */
-export const PropertiesDialog: React.FC<PropertiesDialogProps> = ({ file, group, open, onClose, onPermissionsChanged }) => {
+export const PropertiesDialog: React.FC<PropertiesDialogProps> = ({ file, group, open, onClose, onPermissionsChanged, minimal = false }) => {
   const isGroup = !!group && group.length > 1;
   if (!file && !isGroup) return null;
 
@@ -82,7 +84,7 @@ export const PropertiesDialog: React.FC<PropertiesDialogProps> = ({ file, group,
           />
         )}
         {open && !isGroup && (
-          <PropertiesGrid key={(file as IFile).path} file={file as IFile} onPermissionsChanged={onPermissionsChanged} />
+          <PropertiesGrid key={(file as IFile).path} file={file as IFile} onPermissionsChanged={onPermissionsChanged} minimal={minimal} />
         )}
       </div>
     </Dialog>

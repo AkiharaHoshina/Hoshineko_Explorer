@@ -1312,6 +1312,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             title={t("settings.title")}
             onClick={() => goWithPride("settings://", "fixed:settings")}
             {...prideAttrs("fixed:settings", active, false)}
+            onContextMenu={(e) => {
+              if (!onPlaceContextMenu) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onPlaceContextMenu(e, {
+                name: t("settings.title"),
+                path: "settings://",
+                icon: "settings",
+              });
+            }}
           >
             <Icon name="settings" className="sidebar-icon" filled={active} />
             <span className="sidebar-label">
@@ -1335,6 +1345,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             title={t("objects.title")}
             onClick={() => goWithPride("objects://", "fixed:objects")}
             {...prideAttrs("fixed:objects", active, false)}
+            onContextMenu={(e) => {
+              if (!onPlaceContextMenu) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onPlaceContextMenu(e, {
+                name: t("objects.title"),
+                path: "objects://",
+                icon: "widgets",
+              });
+            }}
           >
             <Icon name="widgets" className="sidebar-icon" filled={active} />
             <span className="sidebar-label">

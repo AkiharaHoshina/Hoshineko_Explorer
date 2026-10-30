@@ -490,9 +490,12 @@ export function registerWindowHandlers(
   // 锁只拦截第二次进程启动，这里始终在同一进程内开窗）
   if (createNewWindow) {
     // v3.0.1040：「在新窗口打开」可携带目标目录（绝对路径）——
-    // 新窗口以该目录为启动路径，浏览历史自然为空
+    // 新窗口以该目录为启动路径，浏览历史自然为空。
+    // v4.0.1000：白名单虚拟根页（settings:// / objects://）同样可作为
+    // 启动路径，由 resolveStartupPath 原样交给渲染端导航。
     ipcMain.handle('window:new', (_event, targetPath?: unknown) => {
-      const target = typeof targetPath === 'string' && path.isAbsolute(targetPath)
+      const isVirtualRoot = targetPath === 'settings://' || targetPath === 'objects://';
+      const target = typeof targetPath === 'string' && (path.isAbsolute(targetPath) || isVirtualRoot)
         ? targetPath
         : undefined;
       createNewWindow(target);

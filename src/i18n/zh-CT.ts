@@ -129,6 +129,7 @@ const zhCT = {
   'properties.edit_permissions': '改權限',
   'properties.apply': '套用',
   'properties.mode_hint': '3 位八進制，例如 755',
+  'properties.executable': '作為程式執行',
   'properties.type': '類型:',
   'properties.directory': '資料夾',
   'properties.size_unavailable': '大小無法取得',

@@ -1074,19 +1074,6 @@ export function registerFsHandlers() {
   });
 
   /**
-   * 可直接执行（内核 exec 语义）的 MIME 类型：ELF 可执行映像。
-   * 有扩展名且带 X_OK 位的这类文件（.AppImage/.bin 等）xdg-open
-   * 常无注册 handler，按 octet-stream 交给浏览器弹「是否保存」，
-   * 必须直接执行。
-   */
-  const EXECUTABLE_MIMES = new Set([
-    'application/x-elf',
-    'application/x-executable',
-    'application/x-pie-executable',
-    'application/x-sharedlib',
-  ]);
-
-  /**
    * 查询 MIME 的默认处理程序桌面文件（xdg-mime query default）。
    * @returns 桌面文件名（有默认）/ null（确认未注册默认程序）/
    *   undefined（查询工具缺失或执行失败，结果不可知——按「有默认」
@@ -1110,10 +1097,10 @@ export function registerFsHandlers() {
    * ipcMain.handle 的回复通道被 GC 后以「reply was never sent」拒绝。
    * 这里直接 spawn xdg-open，spawn/error 事件必然落定 promise。
    *
-   * 可执行文件直接执行：无扩展名（stat X_OK 位）与带扩展名的
-   * 可执行映像（X_OK + MIME ∈ EXECUTABLE_MIMES，如 .AppImage）——
-   * xdg-open 对这类文件常按 octet-stream 交给浏览器（弹出「是否保存
-   * 此文件」），不是双击打开的可执行语义。内核拒绝执行（ENOEXEC，
+   * 可执行文件直接执行：任何带 X_OK 位的普通文件（不论扩展名，
+   * .sh/.AppImage/.bin 等均适用）都按「作为程序执行」语义 spawn——
+   * xdg-open 对这类文件常按 MIME 交给编辑器/浏览器，不是执行；
+   * 需要编辑或指定程序时走右键「打开方式」。内核拒绝执行（ENOEXEC，
    * 无 shebang 的文本等）时回退 xdg-open。
    *
     * 无默认处理程序检测：MIME 未注册默认应用（xdg-mime query default
@@ -1180,46 +1167,35 @@ export function registerFsHandlers() {
     try {
       const stats = await fs.stat(filePath);
       if (stats.isFile() && (stats.mode & 0o111) !== 0) {
-        const ext = path.extname(filePath);
-        // 无扩展名的可执行文件直接执行（原逻辑）；有扩展名的经 MIME
-        // 判定是否为可执行映像（.AppImage → application/x-elf）——
-        // 避免 xdg-open 无 handler 时按 octet-stream 交给浏览器
-        let shouldExec = !ext;
-        if (ext) {
+        // 有执行位即执行（v4.0.1000 起不再看扩展名/MIME）：属性里打开
+        // 「作为程序执行」或外部 chmod +x 后，双击/右键打开都直接运行；
+        // 编辑或指定程序走右键「打开方式」
+        return new Promise<string>((resolve) => {
+          let child: ChildProcess;
           try {
-            shouldExec = EXECUTABLE_MIMES.has((await detectMime(filePath)) ?? '');
-          } catch {
-            shouldExec = false;
+            // cwd = 文件所在目录（可执行程序通常依赖自身目录）
+            child = spawn(filePath, [], {
+              detached: true,
+              stdio: 'ignore',
+              cwd: path.dirname(filePath),
+            });
+          } catch (e) {
+            resolve(getExecError(e).message);
+            return;
           }
-        }
-        if (shouldExec) {
-          return new Promise<string>((resolve) => {
-            let child: ChildProcess;
-            try {
-              // cwd = 文件所在目录（可执行程序通常依赖自身目录）
-              child = spawn(filePath, [], {
-                detached: true,
-                stdio: 'ignore',
-                cwd: path.dirname(filePath),
-              });
-            } catch (e) {
-              resolve(getExecError(e).message);
-              return;
+          child.on('error', (err: Error) => {
+            // 无 shebang 的文本等被内核拒绝执行：回退默认打开
+            if ((err as NodeJS.ErrnoException).code === 'ENOEXEC') {
+              resolve(openWithXdgChecked());
+            } else {
+              resolve(err.message);
             }
-            child.on('error', (err: Error) => {
-              // 无 shebang 的文本等被内核拒绝执行：回退默认打开
-              if ((err as NodeJS.ErrnoException).code === 'ENOEXEC') {
-                resolve(openWithXdgChecked());
-              } else {
-                resolve(err.message);
-              }
-            });
-            child.on('spawn', () => {
-              child.unref();
-              resolve('');
-            });
           });
-        }
+          child.on('spawn', () => {
+            child.unref();
+            resolve('');
+          });
+        });
       }
     } catch { /* stat 失败（路径不存在等）：交给 xdg-open 报错 */ }
 
@@ -1582,10 +1558,23 @@ export function registerFsHandlers() {
   });
 
   // Return basic file info for a single path (used by dashboard pins).
+  // 属性对话框补全元数据：除大小/时间外返回权限位与属主（用户名/组名
+  // 经 passwd/group 缓存解析）——侧边栏位置等构造的最小 IFile 只有
+  // 路径/名称，不补全时权限行与所有者行会显示 '-'
   ipcMain.handle('fs:stat', async (_, p: string) => {
     try {
       const stats = await fs.stat(p);
-      return { isDirectory: stats.isDirectory(), size: stats.size, mtime: stats.mtime };
+      const [{ uidMap }, gidMap] = await Promise.all([getPasswdMaps(), getGroupGidMap()]);
+      return {
+        isDirectory: stats.isDirectory(),
+        size: stats.size,
+        mtime: stats.mtime,
+        mode: stats.mode,
+        uid: stats.uid,
+        gid: stats.gid,
+        userName: uidMap.get(stats.uid),
+        groupName: gidMap.get(stats.gid),
+      };
     } catch {
       return null;
     }

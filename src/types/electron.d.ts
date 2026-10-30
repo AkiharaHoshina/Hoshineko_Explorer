@@ -694,7 +694,21 @@ export interface IElectronAPI {
     getSymlinkTarget: (path: string) => Promise<{ isSymlink: boolean; target?: string; targetExists: boolean }>;
     checkSymlinks: (paths: string[]) => Promise<{ path: string; isSymlink: boolean; target?: string }[]>;
     realpath: (path: string) => Promise<string>;
-    stat: (path: string) => Promise<{ isDirectory: boolean; size: number; mtime: Date } | null>;
+    /**
+     * 单路径 stat：大小/时间 + 权限位（mode）与属主（uid/gid + 用户名/组名）。
+     * 后者供属性对话框补全侧边栏位置等最小 IFile（无 mode 时权限/所有者
+     * 行显示 '-'）；虚拟路径/不存在返回 null。
+     */
+    stat: (path: string) => Promise<{
+      isDirectory: boolean;
+      size: number;
+      mtime: Date;
+      mode?: number;
+      uid?: number;
+      gid?: number;
+      userName?: string;
+      groupName?: string;
+    } | null>;
     getRecommendedApps: (path: string) => Promise<{ name: string; icon: string | null; exec: string; path: string; }[]>;
 
     // 默认终端
