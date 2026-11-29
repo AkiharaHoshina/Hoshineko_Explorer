@@ -37,7 +37,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const assert = require('assert');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const { createReadStream } = require('fs');
 const { Readable } = require('stream');
 
@@ -213,6 +213,19 @@ async function setupApp() {
     process.env.HOSHINEKO_PORTALS_DIR = path.join(userData, 'e2e-portals');
   }
   app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+  /**
+   * 关掉 Chromium 的「遮挡/后台窗口降级」启发式。
+   *
+   * 多窗口 e2e（以及 `mutter --headless` 下 minimize 过的窗口）会被判定为
+   * 被遮挡/后台化，Chromium 随即**停止为该窗口产出帧**——定时器照常，但
+   * `requestAnimationFrame` 与 `ResizeObserver` 双双静默。表现为
+   * `react-virtualized-auto-sizer` 永远测到 0 尺寸（`<div data-auto-sizer>`
+   * 无子节点）、文件列表空白，且窗口 resize 也不自愈（e2e 105b、15 实测）。
+   * 真实桌面上窗口重新可见会自行恢复，e2e 里必须关掉这段启发式，
+   * 否则「先开的窗口被后开的窗口盖住」就会随机失败。
+   */
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
   // 全局看门狗：任一环节挂起（如 Wayland 合成器竞态导致 whenReady 不落定）
   // 时强制退出，避免测试进程无限期静默挂住
   if (!watchdogArmed) {
@@ -604,6 +617,46 @@ function resolveStartupPath(argv) {
  * 注入（e2e 32/33/40/41 覆盖该链路）；测 GUI 模式回落用
  * `h.setPickerSnapshotInjection(false)` 关闭注入（e2e 43）。
  */
+/**
+ * 把本测试进程的窗口挪到 niri 的**隐藏工作区**（niri 专用，可选）。
+ *
+ * 目的：跑全量 e2e 时窗口不要占着用户的桌面（一轮 20 分钟、124 个窗口）。
+ * 由 `HOSHINEKO_E2E_HIDDEN_WS=1` 开启（仅 niri 生效：需要 `NIRI_SOCKET` 与
+ * `niri` CLI）。实现要点：
+ * - 按 PID 认领窗口（测试窗口都属于本测试进程，不依赖标题/app_id）；
+ * - 目标工作区 id 缓存；工作区空掉会被 niri 自动回收，下次重新在末尾 +1 建一个；
+ * - `--focus false`：焦点留在用户原工作区，不把用户视角拽走；
+ * - niri 不可用/命令失败时静默跳过（不影响用例，只是窗口会留在桌面）。
+ */
+let hiddenWorkspaceId = null;
+
+function parkE2EWindows() {
+  if (process.env.HOSHINEKO_E2E_HIDDEN_WS !== '1' || !process.env.NIRI_SOCKET) return;
+  try {
+    const run = (args) => spawnSync('niri', ['msg', ...args], { encoding: 'utf-8', timeout: 3000 });
+    const workspaces = JSON.parse(run(['--json', 'workspaces']).stdout || '[]');
+    const allWindows = JSON.parse(run(['--json', 'windows']).stdout || '[]');
+    const before = allWindows.filter((w) => w.pid === process.pid);
+    if (before.length === 0) return;
+    let target = workspaces.find((w) => w.id === hiddenWorkspaceId);
+    if (!target) {
+      // 目标 = 序号最大的工作区；若它已有窗口（是用户在用的）则再往后建一个
+      const maxIdx = workspaces.reduce((m, w) => Math.max(m, w.idx ?? 0), 0);
+      const last = workspaces.find((w) => w.idx === maxIdx);
+      const occupied = new Set(allWindows.map((w) => w.workspace_id));
+      const idx = last && !occupied.has(last.id) ? maxIdx : maxIdx + 1;
+      target = { idx, id: null };
+    }
+    for (const w of before) {
+      if (target.id !== null && w.workspace_id === target.id) continue;
+      run(['action', 'move-window-to-workspace', '--window-id', String(w.id), '--focus', 'false', String(target.idx)]);
+    }
+    const after = JSON.parse(run(['--json', 'windows']).stdout || '[]')
+      .filter((w) => w.pid === process.pid);
+    if (after.length > 0) hiddenWorkspaceId = after[0].workspace_id;
+  } catch { /* niri 不可用：保持窗口在桌面，不影响测试 */ }
+}
+
 async function createTestWindow({ argv = [], picker = false, pickerConfig = null, parent = null, width = 1400, height = 900, startupSelect = null } = {}) {
   const startupPath = resolveStartupPath(argv);
   const win = new BrowserWindow({
@@ -621,6 +674,9 @@ async function createTestWindow({ argv = [], picker = false, pickerConfig = null
   });
   windows.add(win);
   win.on('closed', () => windows.delete(win));
+  // 隐藏工作区（可选）：窗口映射后挪走，再补一次兜底（映射可能滞后）
+  setTimeout(parkE2EWindows, 150);
+  setTimeout(parkE2EWindows, 600);
   // 最大化状态推送（与 main.ts createWindow 同步）：
   // 自定义标题栏的 最大化/还原 按钮图标随状态切换
   const emitMaximizeState = () => {
@@ -683,11 +739,17 @@ async function createTestWindow({ argv = [], picker = false, pickerConfig = null
     // 的来源），快照注入只是服务模式分支（上面的 injectPickerSnapshots 块）
     pickerConfigByWindow.set(win, pickerConfig);
   }
+  // headless mutter：新窗口与 reload 之后不一定能拿到帧（rAF/ResizeObserver
+  // 静默 → AutoSizer 恒测 0 尺寸 → 文件列表空白）。每次文档加载完成都主动
+  // 踢一帧，保证「窗口可用 = 帧在流动」，用例不必各自记得调 pumpFrames。
+  win.webContents.on('did-finish-load', () => { void pumpFrames(win); });
   if (picker) {
     await win.loadFile(path.join(DIST, 'index.html'), { query: { mode: 'picker' } });
   } else {
     await win.loadFile(path.join(DIST, 'index.html'));
   }
+  // 建窗即保证帧流动（capturePage 一次即可；真实桌面第一次就返回）
+  await pumpFrames(win);
   return win;
 }
 
@@ -716,7 +778,96 @@ async function waitFor(win, expr, { timeout = 10000, interval = 100 } = {}) {
     if (r.ok && r.value) return r.value;
     await sleep(interval);
   }
-  throw new Error(`waitFor timeout: ${expr}`);
+  // 失败路径附带状态快照：不用再手写调试脚本复现（见 docs/e2e无头运行与可靠性方案.md P0-2）
+  const snap = await failureSnapshot(win);
+  throw new Error(
+    `waitFor timeout: ${expr}\n  屏幕状态: ${JSON.stringify(snap)}`,
+  );
+}
+
+/**
+ * 强制合成器出帧（headless mutter 专用兜底），直到 rAF 恢复。
+ *
+ * **背景**：`mutter --headless` 下窗口经过一次真实 `minimize()` → `restore()`
+ * 之后，该窗口的 compositor 不再产出帧——`requestAnimationFrame` 与
+ * `ResizeObserver` 双双静默（实测：定时器正常、rAF/RO 永不回调）。重载后
+ * `react-virtualized-auto-sizer` 因此永远测到 0 尺寸（`<div data-auto-sizer>`
+ * 无子节点），文件列表空白且**不会自愈**（窗口 resize 也无效）。
+ *
+ * `webContents.capturePage()` 会请求一次绘制，能把这个窗口的帧管线踢活
+ * （实测调用后 rAF/RO 恢复、列表正常渲染）。reload 之后的调用要等文档
+ * 起来才有效，因此这里**轮询到 rAF 真的回调**为止（每轮最多等 ~700ms）。
+ * 真实桌面会话 rAF 天然正常，一次就返回。
+ *
+ * 触发时机：`createTestWindow()`（建窗后 + 每次 `did-finish-load`）与需要
+ * 后续交互的 minimize/restore 段（用例显式调用）。
+ *
+ * @param {Electron.BrowserWindow} win 目标窗口
+ * @param {number} [attempts=6] 最多尝试次数（每轮 capturePage + 等 rAF）
+ */
+async function pumpFrames(win, attempts = 6) {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      await win.webContents.capturePage();
+    } catch { /* 窗口已销毁/不可捕获：忽略 */ }
+    const flowing = await Promise.race([
+      js(win, `new Promise((r) => requestAnimationFrame(() => r(true)))`)
+        .then((r) => r.ok && r.value === true)
+        .catch(() => false),
+      sleep(700).then(() => false),
+    ]);
+    if (flowing) return true;
+    await sleep(200);
+  }
+  return false;
+}
+
+/**
+ * 失败诊断快照：`waitFor` 超时时附加「屏幕上到底有什么」。
+ *
+ * 只做一次 DOM 快照（失败路径专用，不影响正常路径性能），把最容易被
+ * 误判成「产品坏了」的信息一次性摊开：当前标签页/路径、可见视图、
+ * 列表条数、AutoSizer 是否测到尺寸、是否开着对话框/右键菜单、焦点落点、
+ * 正文前 200 字，以及 **rAF 是否还在流动**（headless 下 compositor 停帧
+ * 会让列表永远渲染不出来）。
+ *
+ * @param {Electron.BrowserWindow} win 目标窗口
+ * @returns {Promise<object|null>} 快照（窗口不可用时为 null）
+ */
+async function failureSnapshot(win) {
+  if (!win || win.isDestroyed()) return null;
+  const rafFlowing = await Promise.race([
+    js(win, `new Promise((r) => requestAnimationFrame(() => r(true)))`)
+      .then((r) => r.ok && r.value === true)
+      .catch(() => false),
+    sleep(400).then(() => false),
+  ]);
+  const snap = await js(win, `(() => {
+    const q = (sel) => document.querySelector(sel);
+    const n = (sel) => document.querySelectorAll(sel).length;
+    const active = document.activeElement;
+    return {
+      tab: q('.tab-title')?.textContent?.trim() ?? null,
+      tabCount: n('.tab-title'),
+      path: [...document.querySelectorAll('.breadcrumb-chip, .breadcrumb-item')]
+        .map((e) => e.textContent.trim()).join(' / ') || null,
+      view: {
+        dashboard: !!q('.dashboard-container'),
+        settings: !!q('.settings-page'),
+        files: !!q('[data-kb-zone="files"]'),
+        objectPanel: !!q('.object-panel'),
+        search: !!q('.omnibar.mode-search'),
+      },
+      fileItems: n('.file-list-item'),
+      gridItems: n('.file-grid-item'),
+      autoSizerChildren: q('[data-auto-sizer]')?.children.length ?? -1,
+      openDialogs: [...document.querySelectorAll('md-dialog')].filter((d) => d.open).length,
+      contextMenus: n('.context-menu'),
+      active: active ? (active.tagName + '.' + (active.className || '')) : null,
+      text: (document.body?.innerText ?? '').replace(/\s+/g, ' ').slice(0, 200),
+    };
+  })()`);
+  return { rafFlowing, ...(snap.ok ? snap.value : { domError: snap.error }) };
 }
 
 /** 计算窗口内元素中心点（CSS 像素，含 zoom 换算后的输入坐标由 click 处理） */
@@ -1256,6 +1407,8 @@ module.exports = {
   sleep,
   js,
   waitFor,
+  pumpFrames,
+  failureSnapshot,
   elementCenter,
   activateSidebarPageFor,
   clickAt,

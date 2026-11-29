@@ -20,7 +20,7 @@ const h = require('./harness.cjs');
     const dir = h.tempDir();
     const dirName = dir.split('/').filter(Boolean).pop();
     h.makeFileTree(dir, { 'a.txt': 'x' });
-    const win = await h.createTestWindow({ argv: ['electron', dir] });
+    let win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
     const titleOf = (w) => h.js(w, `document.querySelector('.title-bar-title .marquee-container')?.title ?? null`);
@@ -107,7 +107,15 @@ const h = require('./harness.cjs');
     const headlineXs = await h.js(win, `Array.from(document.querySelectorAll('.context-menu md-list-item span[slot="headline"]')).map((s) => Math.round(s.getBoundingClientRect().left))`);
     h.assert.strictEqual(new Set(headlineXs.value).size, 1, `菜单文字应左对齐，实际 x: ${JSON.stringify(headlineXs.value)}`);
 
-    // 最大化 / 还原：主进程状态与图标切换（平铺下最大化是第一个按钮）
+    // 最大化 / 还原：主进程状态与图标切换（平铺下最大化是第一个按钮）。
+    // **注意**：无头合成器（mutter --headless）下虚拟显示器尺寸与窗口尺寸
+    // 相同时（1400×900 对 1400×900），窗口会被判为「已最大化」——先还原，
+    // 否则这次点击实际是「还原」，后续断言全部错位。
+    if (win.isMaximized()) {
+      win.unmaximize();
+      await h.sleep(400);
+    }
+    await h.waitFor(win, `document.querySelectorAll('.title-bar-controls .title-bar-btn')[0].textContent.includes('crop_square')`);
     await h.clickEl(win, '.title-bar-controls .title-bar-btn', { index: 0 });
     await (async () => {
       const t0 = Date.now();
@@ -181,15 +189,22 @@ const h = require('./harness.cjs');
     win.restore();
     await h.sleep(300);
 
-    // 恢复平铺环境
+    // 恢复平铺环境 + 跟随系统：清空设置 → niri（平铺）隐藏标题栏。
+    //
+    // **换窗口，而不是在同一窗口 reload**：`mutter --headless` 下窗口经历过
+    // 一次真实 `minimize()` → `restore()` 之后，可能**永久**拿不到帧
+    // （rAF/ResizeObserver 静默 → AutoSizer 恒测 0 尺寸 → 文件列表空白，
+    // capturePage 只能偶发踢活，实测 4 连跑会反复挂）。新窗口不受影响
+    // （harness 建窗即 pumpFrames）。
     delete process.env.XDG_CURRENT_DESKTOP;
-    win.webContents.reload();
-    await h.waitFor(win, `!!document.querySelector('.title-bar')`);
-
-    // 跟随系统：清空设置 → niri（平铺）隐藏标题栏；detect 结果结构化
     await h.js(win, `localStorage.removeItem('settings.titleBar'); true`);
-    win.webContents.reload();
-    await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
+    // 先建新窗口、再关旧的：Electron 默认「最后一个窗口关闭即退出」，
+    // 先关会让测试进程静默死亡（无任何输出）。
+    const staleWin = win;
+    win = await h.createTestWindow({ argv: ['electron', dir] });
+    await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 20000 });
+    staleWin.close();
+    await h.sleep(200);
     await h.waitFor(win, `document.querySelectorAll('.title-bar').length === 0`);
     const wm = await h.js(win, `window.electron.detectWindowManager()`);
     h.assert.ok(wm.value && wm.value.kind === 'tiling', `本机应检测为平铺 WM，实际 ${JSON.stringify(wm.value)}`);

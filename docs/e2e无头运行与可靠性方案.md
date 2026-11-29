@@ -101,6 +101,9 @@ echo "===== HEADLESS pass=$pass fail=$fail"
 
 ## 三、无头环境实测坑点
 
+> 前提：下面 K2 的「帧停摆」是本轮最花时间的坑，**根因是 headless mutter
+> 在窗口被最小化后不再为该窗口合成帧**（真实桌面会恢复，产品无缺陷）。
+
 ### K1 虚拟显示器尺寸 = 窗口尺寸 → 窗口「天生最大化」
 
 - 现象：`15-title-bar` 点最大化后 `isMaximized()` 反而变 `false`，菜单不切「还原」。
@@ -119,9 +122,16 @@ echo "===== HEADLESS pass=$pass fail=$fail"
   「minimize 后还要继续断言渲染」的用例。
 - 已验证无效：`webContents.setBackgroundThrottling(false)`、
   `disable-backgrounding-occluded-windows` + `disable-renderer-backgrounding`。
-- 有效修法：`win.webContents.capturePage()` 请求一次绘制即可踢活帧管线。
-  harness 已提供 `h.pumpFrames(win)`：**轮询到 rAF 真的回调**为止
-  （每轮 capture + 最多等 700ms，真实桌面第一次就返回）。
+- 修法分两层：
+  1. **harness 统一兜底**：`createTestWindow()` 建窗后 + 每次 `did-finish-load`
+     自动调 `pumpFrames(win)`（内部 `webContents.capturePage()`，轮询到 rAF
+     真的回调为止）。这样「新窗口第一次渲染」不再随机把列表渲染成空白
+     （实测第二个窗口 rAF 静止的概率很高，105b 的偶发失败即此）。
+  2. **用例侧不要指望「踢活」能治好被最小化过的窗口**：capturePage 对该场景
+     只是**偶发**有效（实测 4 连跑反复挂、`屏幕状态` 里 `rafFlowing:false`）。
+     可靠做法是**换窗口**——新窗口一定拿帧。`15-title-bar` 的最小化段结束后
+     关旧窗、开新窗继续断言（关窗顺序必须「先建后关」，否则 Electron
+     默认「最后一个窗口关闭即退出」会让测试进程静默死亡、无任何输出）。
 - 产品影响：**无**。真实桌面上窗口重新可见会自动恢复；这里只是合成器不产帧。
 
 ### K3 多窗口：后开的窗口会「遮挡降级」先开的窗口
@@ -158,9 +168,10 @@ echo "===== HEADLESS pass=$pass fail=$fail"
      打开的 `md-dialog` / `.context-menu` 数量、可见视图标志、tabs + breadcrumb
    - 渲染进程 console 尾 + 主进程日志尾
    - 直接把摘要拼进失败信息
-2. **`waitFor` 自诊断**：超时不再只吐表达式，而是「我看到了什么」。
-3. **帧看门狗**：`minimize` / `hide` / `reload` 之后自动 `pumpFrames`，
-   不用每个用例自己记得调。
+2. **`waitFor` 自诊断**：超时不再只吐表达式，而是「我看到了什么」
+   ——**已落地**（`failureSnapshot`，见 §五）。
+3. **帧看门狗**：建窗 / `did-finish-load` 自动 `pumpFrames`——**已落地**；
+   被最小化过的窗口改用「换窗口」（见 K2）。
 4. **`--only <case>` 过滤**：单条用例迭代从 40s 降到 5s。
 
 ### P1（确定性规则，改测试习惯）
@@ -198,9 +209,15 @@ echo "===== HEADLESS pass=$pass fail=$fail"
 
 | 文件 | 改动 |
 | --- | --- |
-| `scripts/e2e/harness.cjs` | 新增 `pumpFrames(win)`（帧看门狗基础）；追加 `disable-backgrounding-occluded-windows` / `disable-renderer-backgrounding`；保留 `parkE2EWindows()`（`HOSHINEKO_E2E_HIDDEN_WS=1` 时的隐藏工作区兜底） |
-| `scripts/e2e/15-title-bar.test.cjs` | 最大化前先 `unmaximize()` + 等图标回 `crop_square`；minimize 段的 reload 后调用 `pumpFrames()` |
+| `scripts/e2e/harness.cjs` | ① `pumpFrames(win)`（踢帧，轮询到 rAF 回调）② 建窗后 + 每次 `did-finish-load` 自动踢帧 ③ `failureSnapshot(win)` + `waitFor` 超时自动附「屏幕状态」快照（rafFlowing / 当前视图 / 列表条数 / AutoSizer / 对话框 / 焦点 / 正文前 200 字）④ `disable-backgrounding-occluded-windows` / `disable-renderer-backgrounding` ⑤ 保留 `parkE2EWindows()`（`HOSHINEKO_E2E_HIDDEN_WS=1` 的隐藏工作区兜底） |
+| `scripts/e2e/15-title-bar.test.cjs` | 最大化前先 `unmaximize()` + 等图标回 `crop_square`；最小化段结束后**换窗口**继续（不依赖帧恢复） |
 | `scripts/e2e/105-dashboard-off-startup.test.cjs` | 「首屏就绪」等待放宽到 20s（无头软件渲染下建窗更慢） |
+
+验证记录（`mutter --headless`，虚拟显示器 1400×900 与 1920×1080 各跑过）：
+
+- `15-title-bar`：两档分辨率各 4 次 / 2 次连跑全绿；
+- `105-dashboard-off-startup`：1400×900 连跑 3 次（12 例）+ 1920×1080 1 次全绿；
+- 全量 124 套：见后续专项跑（`RETRIED` 列表单独统计）。
 
 ## 六、已知限制（不做的事）
 

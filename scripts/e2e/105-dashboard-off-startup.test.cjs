@@ -21,50 +21,50 @@ const h = require('./harness.cjs');
 
   await h.run('105a 默认（无存储）→ 窗口进仪表盘', async () => {
     const win = await h.createTestWindow();
-    await h.waitFor(win, `!!document.querySelector('.dashboard-container')`, { timeout: 8000 });
+    await h.waitFor(win, `!!document.querySelector('.dashboard-container')`, { timeout: 20000 });
   });
 
   await h.run('105b showDashboard=false → 窗口落点新标签页目录', async () => {
     const dir = h.tempDir();
     h.makeFileTree(dir, { 'a.txt': 'x' });
     const win = await h.createTestWindow();
-    await h.waitFor(win, `!!document.querySelector('.dashboard-container')`, { timeout: 8000 });
+    await h.waitFor(win, `!!document.querySelector('.dashboard-container')`, { timeout: 20000 });
     await h.js(win, `(() => {
       localStorage.setItem('settings.showDashboard', 'false');
       localStorage.setItem('settings.newTabPath', ${JSON.stringify(JSON.stringify(dir))});
       location.reload();
       return true;
     })()`, true);
-    await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 8000 });
+    await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 20000 });
     await h.waitFor(win, `(() => {
       const items = [...document.querySelectorAll('.file-list-item')];
       return items.some((i) => /a\\.txt/.test(i.textContent ?? ''));
-    })()`, { timeout: 8000 });
+    })()`, { timeout: 20000 });
     const noDashboard = await h.js(win, `!document.querySelector('.dashboard-container')`);
     h.assert.ok(noDashboard.value === true, 'showDashboard=false 时窗口不应进仪表盘');
   });
 
   await h.run('105c newTabPath=app://dashboard + showDashboard=false → 仍进仪表盘', async () => {
     const win = await h.createTestWindow();
-    await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 8000 });
+    await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 20000 });
     await h.js(win, `(() => {
       localStorage.setItem('settings.showDashboard', 'false');
       localStorage.setItem('settings.newTabPath', '"app://dashboard"');
       location.reload();
       return true;
     })()`, true);
-    await h.waitFor(win, `!!document.querySelector('.dashboard-container')`, { timeout: 8000 });
+    await h.waitFor(win, `!!document.querySelector('.dashboard-container')`, { timeout: 20000 });
   });
 
   await h.run('105d 显式启动路径优先（showDashboard 仍关）→ 进显式路径', async () => {
     const dir = h.tempDir();
     h.makeFileTree(dir, { 'b.txt': 'y' });
     const win = await h.createTestWindow({ argv: ['electron', dir] });
-    await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 8000 });
+    await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 20000 });
     await h.waitFor(win, `(() => {
       const items = [...document.querySelectorAll('.file-list-item')];
       return items.some((i) => /b\\.txt/.test(i.textContent ?? ''));
-    })()`, { timeout: 8000 });
+    })()`, { timeout: 20000 });
     const noDashboard = await h.js(win, `!document.querySelector('.dashboard-container')`);
     h.assert.ok(noDashboard.value === true, '显式启动路径应优先于 newTabPath');
   });
