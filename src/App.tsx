@@ -1018,7 +1018,7 @@ function AppContent() {
    * 服务模式常驻进程的选择器/保存器窗口从快照注入视图模式（网格/
    * 列表）、图标大小、分类、排序等偏好——其 userData 隔离读不到
    * 本窗口的 localStorage。立即同步组：任何变化即刻上报并经快照
-   * 监听广播到打开中的选择器/保存器（同步规则见 同步规则.md）。
+   * 监听广播到打开中的选择器/保存器（同步规则见 docs/选择器同步规则.md）。
    */
   useEffect(() => {
     void window.electron.setPickerViewPrefs({

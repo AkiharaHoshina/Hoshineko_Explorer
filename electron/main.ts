@@ -87,7 +87,7 @@ let pickerViewPrefsSnapshotCache: PickerViewPrefs | null = null;
 /**
  * 选择器设置快照文件（确认时同步组）：设置对话框里开关的个性化设置
  * （如搜索分类），在主窗口设置按下确定/退出时经 IPC 上报落盘，
- * 供服务模式常驻进程的选择器/保存器窗口注入（见 同步规则.md）。
+ * 供服务模式常驻进程的选择器/保存器窗口注入（见 docs/选择器同步规则.md）。
  */
 const PICKER_SETTINGS_SNAPSHOT_FILE = path.join(LEGACY_USER_DATA_DIR, 'picker-settings.json');
 
@@ -197,7 +197,7 @@ async function loadThemeSnapshot(): Promise<PickerThemeSnapshot | null> {
  * 任一字段非法则整体丢弃（返回 null，不注入）——快照由本应用 GUI
  * 写入，损坏意味着不该信任。iconSize 钳制到 [16, 128]。
  * 立即同步组：视图模式/图标大小/隐藏文件/实心图标/跑马灯 +
- * 分类/排序（文件区个性化，随主窗口立即同步，见 同步规则.md）。
+ * 分类/排序（文件区个性化，随主窗口立即同步，见 docs/选择器同步规则.md）。
  */
 function sanitizePickerViewPrefs(input: unknown): PickerViewPrefs | null {
   const it = (input ?? {}) as Record<string, unknown>;
@@ -961,7 +961,7 @@ ipcMain.handle('app:set-theme-snapshot', async (_event, input: unknown) => {
 
 // GUI 渲染进程上报选择器设置快照（确认时同步组，如搜索分类）：
 // 设置对话框按下确定/退出时调用，更新内存缓存 + 原子落盘快照，
-// 供服务模式常驻进程的选择器/保存器窗口注入（见 同步规则.md）。
+// 供服务模式常驻进程的选择器/保存器窗口注入（见 docs/选择器同步规则.md）。
 ipcMain.handle('app:set-picker-settings', async (_event, input: unknown) => {
   const settings = sanitizePickerSettings(input);
   pickerSettingsSnapshotCache = settings;

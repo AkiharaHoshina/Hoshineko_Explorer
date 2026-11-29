@@ -230,7 +230,7 @@ export const FilePicker: React.FC = () => {
    * config.viewPrefs（服务模式创建时从快照补齐——否则视图模式永远
    * 停在默认网格）；GUI 模式两者皆无，回落共享 session 的 localStorage
    * （含 storage 事件实时同步）。分类/排序随主窗口立即同步（立即
-   * 同步组，见 同步规则.md）：注入值存在时优先生效——选择器内的
+   * 同步组，见 docs/选择器同步规则.md）：注入值存在时优先生效——选择器内的
    * 调整写本地 localStorage，下一次主窗口变化即覆盖。
    */
   const viewPrefs: PickerViewPrefs | undefined = liveViewPrefs === undefined

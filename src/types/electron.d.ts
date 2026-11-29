@@ -375,7 +375,7 @@ export interface IElectronAPI {
     /**
      * 上报选择器设置快照（确认时同步组，如搜索分类）：主窗口设置按下
      * 确定/退出时调用，原子落盘到 GUI userData，供服务模式常驻进程的
-     * 选择器/保存器窗口注入（见 同步规则.md）。
+     * 选择器/保存器窗口注入（见 docs/选择器同步规则.md）。
      */
     setPickerSettings: (settings: PickerSettings) => Promise<void>;
     readFile: (path: string) => Promise<string | null>;

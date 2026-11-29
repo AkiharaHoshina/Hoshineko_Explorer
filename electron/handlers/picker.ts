@@ -42,7 +42,7 @@ export interface PinnedDirEntry {
  * 选择器窗口的显示偏好（与 src/types/picker.ts 的 PickerViewPrefs 同源）。
  * 立即同步组：视图模式、图标大小、隐藏文件、实心图标、跑马灯、分类、
  * 排序——GUI 变化即经快照+广播同步到服务模式选择器/保存器
- * （同步规则见 同步规则.md）。
+ * （同步规则见 docs/选择器同步规则.md）。
  */
 export interface PickerViewPrefs {
   /** 视图模式（网格/列表） */
@@ -77,9 +77,9 @@ export interface PickerViewPrefs {
 
 /**
  * 选择器设置快照（与 src/types/picker.ts 的 PickerSettings 同源）。
- * 确认时同步组：设置对话框里开关的个性化设置（如搜索分类、标题栏
- * 完整路径）——在主窗口设置按下确定/退出时同步（同步规则见
- * 同步规则.md）。
+ * 变更即同步组（原「确认时同步组」）：搜索分类、标题栏完整路径、语言
+ * ——设置页面化后无「确定/取消」，主窗口一变即上报
+ * （同步规则见 docs/选择器同步规则.md）。
  */
 export interface PickerSettings {
   /** 搜索结果按所在目录分组 */

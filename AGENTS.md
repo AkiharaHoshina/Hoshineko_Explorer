@@ -149,6 +149,8 @@ No unit-test framework — e2e tests live in `scripts/e2e/` (Electron main-proce
   → 分页常量、翻页手势阈值、Tab 序列、自动翻页、圆点交互见 `docs/实现约定与历史坑点.md` §Places 分页与图标轨道 / §Places 收起态滚动与焦点框。
 - **设置分类导航合并（v3.0.1007+）**：`dashboard` → `navigation`，对象面板与内建终端两个分类并入；旧路径经 `LEGACY_CAT_ALIASES` 自动归一；新增/改名设置项必须同步 `settingsSearchIndex`（卡片计数由索引派生）。
   → 见 `docs/实现约定与历史坑点.md` §设置分类：导航合并。
+- **选择器/保存器同步规则（服务模式）**：主窗口的个性化设置经 4 份快照 JSON（`picker-prefs` / `picker-settings` / `theme-snapshot` / `sidebar-pinned`）→ 常驻进程 `fs.watch` → 广播注入；**改动其中任一条链路必须同步改 harness 的手工副本**（`scripts/e2e/harness.cjs`）。
+  → 立即组/变更组字段清单、GUI 回落、sanitize 规则、测试覆盖见 `docs/选择器同步规则.md`。
 - **v3.0.1002 那批约定**（粘贴优先级、外部剪贴板 uri-list/图片回落、AppImage store 重打包、AMD GPU sysfs 兜底、Material Symbols 子集需 `pnpm run icons:subset`、懒加载边界、MIME 批探测并发、对象实例页轮询 `isActive` 门控、拆分约定）：
   → 见 `docs/实现约定与历史坑点.md` §v3.0.1002 约定。
 

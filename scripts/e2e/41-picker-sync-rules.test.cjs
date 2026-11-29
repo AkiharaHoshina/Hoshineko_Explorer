@@ -1,18 +1,21 @@
 /**
- * e2e 41：选择器/保存器同步规则（立即同步组 + 确认时同步组）。
- * - 立即同步组：`app:set-picker-view-prefs` 现含分类/排序（groupingEnabled/
- *   sortBy/sortOrder）——选择器创建时注入、打开中经广播实时跟随；
- * - 确认时同步组：`app:set-picker-settings`（如 searchGroupByDir）——
- *   选择器创建时注入 config.settings，打开中经广播实时跟随，
- *   搜索结果按目录分组渲染（groupByDir 组头）。
- * 规则文档见 同步规则.md。
+ * e2e 41：选择器/保存器同步规则（立即同步组 + 变更即同步组）。
+ * - 立即同步组：`app:set-picker-view-prefs`（viewMode/iconSize/隐藏文件/
+ *   实心图标/跑马灯/分类/排序/控件组折叠…）——选择器创建时注入、
+ *   打开中经广播实时跟随；
+ * - 变更即同步组：`app:set-picker-settings`（searchGroupByDir /
+ *   showFullPathTitle / locale）——选择器创建时注入 config.settings，
+ *   打开中经广播实时跟随，搜索结果按目录分组渲染（groupByDir 组头）。
+ *   原「确认时同步组」：设置页面化（v4.0.1000）后无确定/取消，
+ *   主窗口一动就上报。
+ * 规则文档见 docs/选择器同步规则.md。
  */
 const h = require('./harness.cjs');
 
 (async () => {
   await h.setupApp();
 
-  await h.run('41 选择器同步规则（立即组 + 确认时组）', async () => {
+  await h.run('41 选择器同步规则（立即组 + 变更组）', async () => {
     const dir = h.tempDir();
     h.makeFileTree(dir, { 'sub/a.txt': 'x', 'sub/b.txt': 'y' });
 
@@ -53,7 +56,7 @@ const h = require('./harness.cjs');
     })`);
     await h.waitFor(picker, `document.querySelectorAll('.file-group-header').length > 0`, 8000);
 
-    // ── 确认时同步组：搜索分类 + 标题栏完整路径 ──
+    // ── 变更即同步组：搜索分类 + 标题栏完整路径 ──
     await h.js(win, `window.electron.setPickerSettings({ searchGroupByDir: true, showFullPathTitle: true })`);
     // 第二个选择器：创建时注入 config.settings（initialPath 定位到沙箱目录）
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
