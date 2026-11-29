@@ -12,10 +12,24 @@ import { registerSystemHandlers, setupUdisks2Monitor, setupGvfsMonitor, startBac
 import type { BackendKind } from './handlers/backendInfo';
 import { registerWindowHandlers } from './handlers/window';
 import { registerThemeHandlers, startColorSchemeWatcher, stopColorSchemeWatcher } from './handlers/theme';
-import { registerPickerHandlers, type PickerConfig, type PinnedDirEntry, type PickerViewPrefs, type PickerThemeSnapshot, type PickerSettings } from './handlers/picker';
+import {
+  registerPickerHandlers,
+  type PickerConfig,
+  type PickerSettings,
+  type PickerThemeSnapshot,
+  type PickerViewPrefs,
+  type PinnedDirEntry,
+} from './handlers/picker';
 import { createConfigStore, type ConfigChange, type ConfigSetResult } from './configStore';
 import { startConfigWatch, type ConfigWatcherHandle } from './config/watcher';
 import { buildPickerConfigValues } from './config/pickerAllowlist';
+import {
+  derivePickerInjection,
+  sanitizePickerSettings,
+  sanitizePickerViewPrefs,
+  sanitizePinnedDirs,
+  sanitizeThemeSnapshot,
+} from './config/pickerInjection';
 import { CONFIG_KEYS, type ConfigKey } from './config/schema';
 import { registerServiceBackends } from './backends';
 import { PORTAL_INTERNAL_BUS_NAME } from './portalNames';
@@ -71,6 +85,10 @@ const watchListenersByWindow = new WeakMap<WebContents, Map<string, (dir: string
  * GUI 目录即可让常驻进程读取——只读我们自己的 JSON 文件、绝不触碰
  * GUI 的 Local Storage LevelDB（那是共享 userData 灾难的根源），
  * 隔离约束完好保留。
+ *
+ * **现状（v0 步 6c）**：配置存储落地后，建窗注入**配置优先**（
+ * `config/pickerInjection.ts`），这里的 4 份快照只在 `fresh`（配置还不存在）
+ * 或字段尚未迁移时兜底（双读一期）。步 6d 会连同上报 IPC / 监听一起删除。
  */
 const PINNED_SNAPSHOT_FILE = path.join(LEGACY_USER_DATA_DIR, 'sidebar-pinned.json');
 
@@ -97,25 +115,6 @@ const PICKER_SETTINGS_SNAPSHOT_FILE = path.join(LEGACY_USER_DATA_DIR, 'picker-se
 
 /** 选择器设置快照内存缓存（GUI 模式由 IPC 上报保持最新；服务模式现读文件） */
 let pickerSettingsSnapshotCache: PickerSettings | null = null;
-
-/**
- * 校验选择器设置快照：任一字段非法则整体丢弃（返回 null，不注入）。
- * locale 可选（老版本 GUI 快照无该字段仍可用）：'auto' 或 `xx-XX` 形态。
- */
-function sanitizePickerSettings(input: unknown): PickerSettings | null {
-  const it = (input ?? {}) as Record<string, unknown>;
-  if (typeof it.searchGroupByDir !== 'boolean') return null;
-  if (typeof it.showFullPathTitle !== 'boolean') return null;
-  const settings: PickerSettings = {
-    searchGroupByDir: it.searchGroupByDir,
-    showFullPathTitle: it.showFullPathTitle,
-  };
-  if (it.locale !== undefined) {
-    if (typeof it.locale !== 'string' || !/^(auto|[a-z]{2}-[A-Z]{2})$/.test(it.locale)) return null;
-    settings.locale = it.locale;
-  }
-  return settings;
-}
 
 /**
  * 读取选择器设置快照（服务模式选择器窗口注入用）：
@@ -145,42 +144,6 @@ const THEME_SNAPSHOT_FILE = path.join(LEGACY_USER_DATA_DIR, 'theme-snapshot.json
 let themeSnapshotCache: PickerThemeSnapshot | null = null;
 
 /**
- * 校验主题快照（来源可能是快照文件，可能被手改/损坏）：任一字段非法
- * 则整体丢弃（返回 null，不注入）——快照由本应用 GUI 写入，损坏意味着
- * 不该信任。config 为 null（GUI 未选主题，走 matugen 传统加载）合法。
- */
-function sanitizeThemeSnapshot(input: unknown): PickerThemeSnapshot | null {
-  const it = (input ?? {}) as Record<string, unknown>;
-  const darkMode = it.darkMode;
-  if (darkMode !== null && typeof darkMode !== 'boolean') return null;
-  const cfg = it.config;
-  if (cfg === null) return { config: null, darkMode: darkMode as boolean | null };
-  if (typeof cfg !== 'object') return null;
-  const c = cfg as Record<string, unknown>;
-  const KINDS = new Set(['preset', 'custom', 'wallpaper', 'matugen']);
-  if (typeof c.kind !== 'string' || !KINDS.has(c.kind)) return null;
-  const config: NonNullable<PickerThemeSnapshot['config']> = {
-    kind: c.kind as NonNullable<PickerThemeSnapshot['config']>['kind'],
-  };
-  for (const field of ['seed', 'presetId', 'wallpaperPath', 'matugenPath', 'scheme'] as const) {
-    const v = c[field];
-    if (v !== undefined) {
-      if (typeof v !== 'string') return null;
-      config[field] = v;
-    }
-  }
-  if (c.wallpaperSource !== undefined) {
-    if (c.wallpaperSource !== 'auto' && c.wallpaperSource !== 'pick') return null;
-    config.wallpaperSource = c.wallpaperSource;
-  }
-  if (c.contrast !== undefined) {
-    if (typeof c.contrast !== 'number' || !Number.isFinite(c.contrast)) return null;
-    config.contrast = c.contrast;
-  }
-  return { config, darkMode: darkMode as boolean | null };
-}
-
-/**
  * 读取主题快照（服务模式选择器窗口注入用）：
  * - GUI 模式下缓存由 `app:set-theme-snapshot` 保持最新，命中缓存直接返回；
  * - 服务模式下缓存恒为 null，**每次调用现读文件**——GUI 改动主题后
@@ -194,41 +157,6 @@ async function loadThemeSnapshot(): Promise<PickerThemeSnapshot | null> {
   } catch {
     return null;
   }
-}
-
-/**
- * 校验选择器显示偏好快照（来源可能是快照文件，可能被手改/损坏）：
- * 任一字段非法则整体丢弃（返回 null，不注入）——快照由本应用 GUI
- * 写入，损坏意味着不该信任。iconSize 钳制到 [16, 128]。
- * 立即同步组：视图模式/图标大小/隐藏文件/实心图标/跑马灯 +
- * 分类/排序（文件区个性化，随主窗口立即同步，见 docs/选择器同步规则.md）。
- */
-function sanitizePickerViewPrefs(input: unknown): PickerViewPrefs | null {
-  const it = (input ?? {}) as Record<string, unknown>;
-  if (typeof it.viewMode !== 'string' || (it.viewMode !== 'grid' && it.viewMode !== 'list')) return null;
-  if (typeof it.iconSize !== 'number' || !Number.isFinite(it.iconSize)) return null;
-  if (typeof it.showHiddenFiles !== 'boolean') return null;
-  if (typeof it.filledIcons !== 'boolean') return null;
-  if (typeof it.marqueeEnabled !== 'boolean') return null;
-  if (typeof it.sortBy !== 'string' || !['name', 'size', 'date'].includes(it.sortBy)) return null;
-  if (typeof it.sortOrder !== 'string' || (it.sortOrder !== 'asc' && it.sortOrder !== 'desc')) return null;
-  if (typeof it.groupingEnabled !== 'boolean') return null;
-  // 可选向后兼容旧快照：控件组折叠状态缺省视为展开
-  if (it.sortControlsCollapsed !== undefined && typeof it.sortControlsCollapsed !== 'boolean') return null;
-  // 可选向后兼容旧快照：地址栏按钮自动收缩缺省关闭
-  if (it.sortControlsAutoCollapse !== undefined && typeof it.sortControlsAutoCollapse !== 'boolean') return null;
-  return {
-    viewMode: it.viewMode as PickerViewPrefs['viewMode'],
-    iconSize: Math.min(128, Math.max(16, Math.round(it.iconSize))),
-    showHiddenFiles: it.showHiddenFiles,
-    filledIcons: it.filledIcons,
-    marqueeEnabled: it.marqueeEnabled,
-    sortBy: it.sortBy as PickerViewPrefs['sortBy'],
-    sortOrder: it.sortOrder as PickerViewPrefs['sortOrder'],
-    groupingEnabled: it.groupingEnabled,
-    sortControlsCollapsed: it.sortControlsCollapsed ?? false,
-    sortControlsAutoCollapse: it.sortControlsAutoCollapse ?? false,
-  };
 }
 
 /**
@@ -342,32 +270,6 @@ function stopSnapshotWatcher(): void {
 }
 
 /**
- * 校验固定项数组（来源可能是 localStorage 快照文件，可能被手改/损坏）：
- * 只保留 name/path/isDir 合法且 path 为绝对路径的条目，超长截断。
- */
-function sanitizePinnedDirs(input: unknown): PinnedDirEntry[] {
-  if (!Array.isArray(input)) return [];
-  const result: PinnedDirEntry[] = [];
-  for (const item of input.slice(0, 100)) {
-    const it = (item ?? {}) as Record<string, unknown>;
-    // 对象投影条目（阴影投影，path = objects://…）、搜索 schema 条目
-    // （review 18 定案，path = search://…/objectsearch://…）与设置分类
-    // 条目（settings://…）不满足 '/' 前缀校验，被有意排除：选择器/
-    // 保存器固定区只导航真实目录，对象虚拟页、搜索虚拟 url 与设置页
-    // 在选择器无语义（Objects 入口本就仅主窗口；搜索固定条目同为导航
-    // 别名）。判定与渲染层共用同一语义（isSearchSchemaPath——见
-    // src/utils/searchSchema.ts，未来新增搜索 schema 无需改此处）。
-    if (typeof it.path !== 'string' || !it.path.startsWith('/')) continue;
-    const name =
-      typeof it.name === 'string' && it.name.trim()
-        ? it.name.trim().slice(0, 255)
-        : it.path.split('/').pop() || it.path;
-    result.push({ name, path: it.path, isDir: it.isDir === true });
-  }
-  return result;
-}
-
-/**
  * 读取固定项快照（服务模式选择器窗口注入用）：
  * - GUI 模式下缓存由 `app:set-pinned-dirs` 保持最新，命中缓存直接返回；
  * - 服务模式下缓存恒为 null（无渲染进程上报），**每次调用现读文件**——
@@ -386,6 +288,42 @@ async function loadPinnedSnapshot(): Promise<PinnedDirEntry[]> {
 
 function getWindows(): BrowserWindow[] {
   return Array.from(windows);
+}
+
+/**
+ * 服务模式选择器建窗注入：**配置优先、快照兜底**（v0 步 6c，双读一期）。
+ *
+ * 权威源是 `config.json` / `state.json`（与 GUI 共用）。`derivePickerInjection`
+ * 负责把配置映射成 `viewPrefs` / `theme` / `settings` / `pinnedDirs`：
+ * - 有配置（`settings` 文件存在 / `sidebar.pinned` 显式写过）→ 用配置值，
+ *   缺键回落 schema 默认值；
+ * - `fresh`（两份配置都不存在，例如尚未升级的旧 GUI）或某字段配置还不可用
+ *   → 该字段回落 4 份快照文件（6d 删除快照后这条回落链自然消失）。
+ *
+ * 返回 `Partial<PickerConfig>`；一个字段都给不出时返回 `null`（不注入，
+ * 渲染层回落自己的 localStorage）。
+ *
+ * @returns 待合并进 `pickerConfig` 的注入字段
+ */
+async function loadServicePickerInjection(): Promise<Partial<PickerConfig> | null> {
+  const { fields, fallback } = derivePickerInjection(configStore.snapshot(), configStore);
+  const needs = new Set(fallback);
+  // 只为仍缺的字段读快照文件（配置已给的字段不产生多余 I/O）
+  const [snapPinned, snapPrefs, snapTheme, snapSettings] = await Promise.all([
+    needs.has('pinnedDirs') ? loadPinnedSnapshot() : null,
+    needs.has('viewPrefs') ? loadPickerViewPrefsSnapshot() : null,
+    needs.has('theme') ? loadThemeSnapshot() : null,
+    needs.has('settings') ? loadPickerSettingsSnapshot() : null,
+  ]);
+  const injection: Partial<PickerConfig> = { ...fields };
+  // 固定项：快照路径维持旧行为——空数组不注入（无固定项 === 不注入）
+  if (injection.pinnedDirs === undefined && snapPinned && snapPinned.length > 0) {
+    injection.pinnedDirs = snapPinned;
+  }
+  if (!injection.viewPrefs && snapPrefs) injection.viewPrefs = snapPrefs;
+  if (!injection.theme && snapTheme) injection.theme = snapTheme;
+  if (!injection.settings && snapSettings) injection.settings = snapSettings;
+  return Object.keys(injection).length > 0 ? injection : null;
 }
 
 /**
@@ -451,25 +389,13 @@ async function createWindow(
   flushConfigWrites();
   const isPicker = options.picker === true;
   // 服务模式选择器：userData 隔离读不到 GUI 的 localStorage（侧边栏
-  // 固定项、视图模式、主题等），主进程从 GUI userData 的快照文件补齐注入。
+  // 固定项、视图模式、主题等）。配置存储 v0 步 6c 起**配置优先**，
+  // 配置还不可用（fresh / 设置尚未迁移）才回落 4 份快照文件（双读一期）。
   // GUI 模式不做注入——选择器窗口与主窗口共享 session，FilePicker 直接
   // 读 localStorage（含 storage 事件实时同步），行为保持不变。
   if (isPicker && options.pickerConfig && SERVICE_ONLY_MODE) {
-    const [pinned, viewPrefs, theme, settings] = await Promise.all([
-      loadPinnedSnapshot(),
-      loadPickerViewPrefsSnapshot(),
-      loadThemeSnapshot(),
-      loadPickerSettingsSnapshot(),
-    ]);
-    if (pinned.length > 0 || viewPrefs || theme || settings) {
-      options.pickerConfig = {
-        ...options.pickerConfig,
-        ...(pinned.length > 0 ? { pinnedDirs: pinned } : {}),
-        ...(viewPrefs ? { viewPrefs } : {}),
-        ...(theme ? { theme } : {}),
-        ...(settings ? { settings } : {}),
-      };
-    }
+    const injection = await loadServicePickerInjection();
+    if (injection) options.pickerConfig = { ...options.pickerConfig, ...injection };
   }
   const win = new BrowserWindow({
     width: isPicker ? 900 : 1200,

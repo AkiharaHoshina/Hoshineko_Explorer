@@ -466,6 +466,97 @@ test('TC-28 选择器白名单：只含白名单键、不泄漏其他键、每�
   assert.deepStrictEqual(again, values);
 });
 
+test('TC-29 选择器注入派生：fresh（无配置文件）→ 全部字段回落快照', () => {
+  const { derivePickerInjection } = require(path.join(distDir, 'config/pickerInjection.js'));
+  const store = createConfigStore({ dir: tempDir() });
+  const snap = store.snapshot();
+  assert.strictEqual(snap.status, 'fresh');
+  const { fields, fallback } = derivePickerInjection(snap, store);
+  assert.deepStrictEqual(fields, {}, '没有配置时不应凭空给出默认值（那会盖掉快照里的真实偏好）');
+  assert.deepStrictEqual(fallback, ['pinnedDirs', 'viewPrefs', 'theme', 'settings']);
+});
+
+test('TC-30 选择器注入派生：有配置 → 缺键回 schema 默认值、显式空固定项生效', () => {
+  const { derivePickerInjection } = require(path.join(distDir, 'config/pickerInjection.js'));
+  const store = createConfigStore({ dir: tempDir() });
+  store.set({
+    'settings.viewMode': 'grid',
+    // schema 只要求有限数字；注入侧统一钳制到 [16,128]（与快照 sanitize 一致）
+    'settings.iconSize': 5000,
+    'sidebar.pinned': [],
+  });
+  const { fields, fallback } = derivePickerInjection(store.snapshot(), store);
+  assert.deepStrictEqual(fallback, [], '配置完整可用时不应再回落快照');
+  assert.deepStrictEqual(fields.viewPrefs, {
+    viewMode: 'grid',
+    iconSize: 128,
+    showHiddenFiles: true,
+    filledIcons: false,
+    marqueeEnabled: false,
+    sortBy: 'name',
+    sortOrder: 'asc',
+    groupingEnabled: true,
+    sortControlsCollapsed: false,
+    sortControlsAutoCollapse: false,
+  });
+  assert.deepStrictEqual(fields.theme, { config: null, darkMode: null });
+  assert.deepStrictEqual(fields.settings, {
+    searchGroupByDir: true,
+    showFullPathTitle: false,
+    locale: 'auto',
+  });
+  assert.deepStrictEqual(fields.pinnedDirs, [], '显式空数组 = 用户确实没有固定项（不是「未设置」）');
+});
+
+test('TC-31 选择器注入派生：只写了 state（settings 未迁移）→ 设置三项回落快照', () => {
+  const { derivePickerInjection } = require(path.join(distDir, 'config/pickerInjection.js'));
+  const store = createConfigStore({ dir: tempDir() });
+  store.set({
+    'sidebar.pinned': [
+      { name: 'A', path: '/tmp/a', isDir: true },
+      // 虚拟路径不进选择器固定区（与快照 sanitize 同一规则）
+      { name: 'X', path: 'search://x', isDir: false },
+    ],
+  });
+  const snap = store.snapshot();
+  assert.strictEqual(snap.status, 'ok');
+  assert.strictEqual(snap.settingsExists, false, '只有 state.json 时设置视为尚未迁移');
+  const { fields, fallback } = derivePickerInjection(snap, store);
+  assert.deepStrictEqual(fields, { pinnedDirs: [{ name: 'A', path: '/tmp/a', isDir: true }] });
+  assert.deepStrictEqual(fallback, ['viewPrefs', 'theme', 'settings']);
+});
+
+test('TC-32 选择器注入派生：主题 / 明暗 / 语言按配置透传', () => {
+  const { derivePickerInjection } = require(path.join(distDir, 'config/pickerInjection.js'));
+  const store = createConfigStore({ dir: tempDir() });
+  store.set({
+    'settings.theme': { kind: 'preset', presetId: 'p1' },
+    'settings.darkMode': true,
+    'settings.locale': 'zh-CN',
+  });
+  const { fields } = derivePickerInjection(store.snapshot(), store);
+  assert.deepStrictEqual(fields.theme, {
+    config: { kind: 'preset', presetId: 'p1' },
+    darkMode: true,
+  });
+  assert.strictEqual(fields.settings.locale, 'zh-CN');
+  assert.strictEqual(fields.settings.searchGroupByDir, true);
+});
+
+test('TC-33 选择器注入 sanitize：非法整份丢弃（回 null，由调用方兜底）', () => {
+  const {
+    sanitizePickerViewPrefs,
+    sanitizeThemeSnapshot,
+    sanitizePinnedDirs,
+  } = require(path.join(distDir, 'config/pickerInjection.js'));
+  assert.strictEqual(sanitizePickerViewPrefs({ viewMode: 'tiles' }), null);
+  assert.strictEqual(sanitizeThemeSnapshot({ config: { kind: 'nope' }, darkMode: null }), null);
+  assert.deepStrictEqual(
+    sanitizePinnedDirs([{ name: 'B', path: 'relative/x', isDir: true }, null, { path: '/tmp/ok' }]),
+    [{ name: 'ok', path: '/tmp/ok', isDir: false }],
+  );
+});
+
 // ── 运行 ────────────────────────────────────────────────────────────────────
 let failed = 0;
 for (const [name, fn] of cases) {

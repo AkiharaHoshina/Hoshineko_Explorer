@@ -41,7 +41,8 @@ export interface PinnedDirEntry {
 }
 
 /**
- * 选择器窗口的显示偏好（主进程注入，服务模式从快照补齐）。
+ * 选择器窗口的显示偏好（主进程注入；服务模式配置优先，配置不可用时
+ * 回落 `picker-prefs.json` 快照——双读一期）。
  * 只含选择器**只读**跟随主窗口的字段——排序/分组在选择器内可调
  * （写入常驻进程自己的 localStorage 并持久），故不在快照内。
  */
@@ -64,23 +65,23 @@ export interface PickerViewPrefs {
   groupingEnabled: boolean;
   /**
    * 右上角排序/分组控件组是否折叠（仅「更多」按钮 + 溢出菜单）——
-   * 随主窗口立即同步，选择器/保存器经快照注入继承（本地切换为
+   * 随主窗口立即同步，选择器/保存器经注入继承（本地切换为
    * 会话覆盖，下一次主窗口变化即清除，见 FilePicker）
    */
   sortControlsCollapsed: boolean;
   /**
    * 地址栏按钮自动收缩（设置 → 外观，默认关闭）——开启时隐藏控件组
    * 手动切换入口，窗口过窄自动折叠菜单、宽度正常自动展开。选择器/
-   * 保存器经快照注入只读继承（无本地写入口，无会话覆盖）。
+   * 保存器经注入只读继承（无本地写入口，无会话覆盖）。
    */
   sortControlsAutoCollapse: boolean;
 }
 
 /**
- * 选择器设置快照（主进程注入，服务模式从 GUI 的 picker-settings.json
- * 补齐）。变更即同步组（原「确认时同步组」）：搜索分类、标题栏完整
- * 路径、语言——设置页面化后无「确定/取消」，主窗口一变即上报
- * （见 docs/选择器同步规则.md）。
+ * 选择器设置快照（主进程注入；服务模式配置优先，配置不可用时回落
+ * `picker-settings.json` 快照）。变更即同步组（原「确认时同步组」）：
+ * 搜索分类、标题栏完整路径、语言——设置页面化后无「确定/取消」，
+ * 主窗口一变即同步（见 docs/选择器同步规则.md）。
  */
 export interface PickerSettings {
   /** 搜索结果按所在目录分组 */
@@ -96,7 +97,8 @@ export interface PickerSettings {
 }
 
 /**
- * 主题快照（主进程注入，服务模式从 GUI 的 theme-snapshot.json 补齐）：
+ * 主题快照（主进程注入；服务模式配置优先，配置不可用时回落
+ * `theme-snapshot.json` 快照）：
  * 选择器/保存器窗口在服务模式常驻进程内 userData 隔离、读不到 GUI 的
  * localStorage——注入快照才能跟随主窗口的颜色主题与明暗模式。
  * config 为 settings.theme 的 sanitize 后结构（字段与 ThemeConfig 一致）。
