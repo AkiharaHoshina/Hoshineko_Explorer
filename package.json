@@ -4,17 +4,18 @@
   "version": "4.0.1000",
   "type": "module",
   "main": "dist-electron/main.js",
+  "packageManager": "pnpm@12.18.0",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && tsc -p electron/tsconfig.json && node scripts/build-portal-bridge.cjs",
     "lint": "eslint .",
     "preview": "vite preview",
     "postinstall": "node scripts/remove-usocket.cjs",
-    "e2e": "npm run build && for f in scripts/e2e/*.test.cjs; do npx electron \"$f\" || exit 1; done",
+    "e2e": "pnpm run build && for f in scripts/e2e/*.test.cjs; do pnpm exec electron \"$f\" || exit 1; done",
     "icons:subset": "python3 scripts/subset-icons.py",
-    "electron:dev": "concurrently \"npm run dev\" \"wait-on tcp:5173 && tsc -p electron/tsconfig.json && node scripts/set-cjs.cjs && cross-env NODE_ENV=development electron .\"",
-    "electron:build": "npm run build && node scripts/set-cjs.cjs && electron-builder && node scripts/repack-appimage-store.cjs",
-    "electron:build:size": "npm run build && node scripts/set-cjs.cjs && electron-builder -c.compression=normal -c.directories.output=release-size -c.artifactName='HoshinekoFM-${version}-size.${ext}'"
+    "electron:dev": "concurrently \"pnpm run dev\" \"wait-on tcp:5173 && tsc -p electron/tsconfig.json && node scripts/set-cjs.cjs && cross-env NODE_ENV=development electron .\"",
+    "electron:build": "pnpm run build && node scripts/set-cjs.cjs && electron-builder && node scripts/repack-appimage-store.cjs",
+    "electron:build:size": "pnpm run build && node scripts/set-cjs.cjs && electron-builder -c.compression=normal -c.directories.output=release-size -c.artifactName='HoshinekoFM-${version}-size.${ext}'"
   },
   "dependencies": {
     "@fontsource-variable/material-symbols-rounded": "^5.2.45",
@@ -97,11 +98,5 @@
       "category": "Utility",
       "icon": "assets/icon.png"
     }
-  },
-  "allowScripts": {
-    "electron-winstaller": false,
-    "esbuild": true,
-    "node-pty": true,
-    "usocket": false
   }
 }

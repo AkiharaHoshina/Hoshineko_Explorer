@@ -11,7 +11,7 @@
  *    避免与被测进程共用同一条 dbus-next 连接）；
  * 3. 空闲超时后自行退出（名字释放）。
  *
- * 依赖：`packaging/portal/portal-bridge.cjs`（npm run build 产出）；缺失时跳过。
+ * 依赖：`packaging/portal/portal-bridge.cjs`（pnpm run build 产出）；缺失时跳过。
  */
 const h = require('./harness.cjs');
 const { spawn, spawnSync } = require('child_process');
@@ -59,7 +59,7 @@ setInterval(() => {}, 1000);
 
   await h.run('113 portal 名字持有桥（持名 + 转发 + 空闲退出）', async () => {
     if (!fs.existsSync(BRIDGE)) {
-      console.log('    跳过：未构建 packaging/portal/portal-bridge.cjs（先 npm run build）');
+      console.log('    跳过：未构建 packaging/portal/portal-bridge.cjs（先 pnpm run build）');
       return;
     }
     const gdbus = spawnSync('which', ['gdbus'], { encoding: 'utf-8' });

@@ -132,20 +132,21 @@ Please switch to the "Releases" page.
    cd Hoshineko
    ```
 
-2. Install dependencies:
+2. Install dependencies (pnpm 12+, version pinned via `packageManager`):
    ```bash
-   npm install
+   pnpm install
+   pnpm exec electron --version   # warm up the lazily-downloaded Electron binary
    ```
 
 3. Run in development mode:
    ```bash
-   npm run dev
-   npm run electron:dev
+   pnpm run dev
+   pnpm run electron:dev
    ```
 
 4. Build for production:
    ```bash
-   npm run electron:build
+   pnpm run electron:build
    ```
 
 ## Testing
@@ -153,11 +154,11 @@ Please switch to the "Releases" page.
 End-to-End (E2E) tests are located in `scripts/e2e/` (39 suites, no testing framework—Electron natively drives the real build, `sendInputEvent` simulates input, `executeJavaScript` asserts):
 
 ```bash
-npm run e2e                # Build first, then run scripts/e2e/*.test.cjs sequentially
-npx electron scripts/e2e/01-file-list.test.cjs   # Run a single suite
+pnpm run e2e                # Build first, then run scripts/e2e/*.test.cjs sequentially
+pnpm exec electron scripts/e2e/01-file-list.test.cjs   # Run a single suite
 ```
 
-Requires a graphical session; headless CI uses `xvfb-run -a npm run e2e`. Known pitfalls (React controlled inputs, double-click semantics, dialog serialization delays, session-level shared zoom) are documented in `AGENTS.md` and `scripts/e2e/harness.cjs`.
+Requires a graphical session; headless CI uses `xvfb-run -a pnpm run e2e`. Known pitfalls (React controlled inputs, double-click semantics, dialog serialization delays, session-level shared zoom) are documented in `AGENTS.md` and `scripts/e2e/harness.cjs`.
 
 ## System Integration
 

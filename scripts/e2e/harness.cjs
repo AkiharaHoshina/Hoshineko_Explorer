@@ -1,7 +1,7 @@
 /**
  * e2e 测试公共 harness。
  *
- * 以 `npx electron scripts/e2e/<name>.test.cjs` 方式运行（Electron 自身
+ * 以 `pnpm exec electron scripts/e2e/<name>.test.cjs` 方式运行（Electron 自身
  * 即测试框架）：加载真实构建产物（dist/index.html + dist-electron/preload.js），
  * 用 sendInputEvent 模拟鼠标/键盘、executeJavaScript 读取/操作页面状态、
  * node:assert 断言。不引入任何测试框架依赖。

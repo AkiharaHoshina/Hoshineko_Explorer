@@ -382,7 +382,7 @@ root_install() {
     mv -f "$bridge_tmp" "$PORTAL_BRIDGE_BIN"
     echo "[root] portal 桥已安装（$PORTAL_BRIDGE_BIN → $PORTAL_BRIDGE_JS）"
   else
-    echo "[warn] 缺少 $PKG_DIR/portal/portal-bridge.cjs：跳过桥安装（先跑 npm run build）" >&2
+    echo "[warn] 缺少 $PKG_DIR/portal/portal-bridge.cjs：跳过桥安装（先跑 pnpm run build）" >&2
   fi
 
   # 本应用二进制 → /usr/local/bin/HoshinekoFM（D-Bus 激活的执行体）

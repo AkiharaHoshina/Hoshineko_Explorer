@@ -135,21 +135,22 @@ scheme-monochrome：单色/黑白灰调。
    cd Hoshineko
    ```
 
-2. 安装依赖:
+2. 安装依赖（需要 pnpm 12+，`packageManager` 已固定版本）:
    ```bash
-   npm install
+   pnpm install
+   pnpm exec electron --version   # 预热 Electron 二进制（懒下载）
    ```
 
 3. 在开发模式运行:
    ```bash
-   npm run dev
-   npm run electron:dev
+   pnpm run dev
+   pnpm run electron:dev
    ```
 
 4. 构建为成品包（二选一）:
    ```bash
-   npm run electron:build       # 启动优先：无压缩 AppImage，约 550 MB，冷启动约 0.9 s
-   npm run electron:build:size  # 体积优先：gzip AppImage，约 266 MB，冷启动约 2–4 s
+   pnpm run electron:build       # 启动优先：无压缩 AppImage，约 550 MB，冷启动约 0.9 s
+   pnpm run electron:build:size  # 体积优先：gzip AppImage，约 266 MB，冷启动约 2–4 s
    ```
    体积优先版输出到 `release-size/HoshinekoFM-<版本>-size.AppImage`。
    启动优先版由 `scripts/repack-appimage-store.cjs` 在 electron-builder 之后
@@ -160,11 +161,11 @@ scheme-monochrome：单色/黑白灰调。
 端到端测试位于 `scripts/e2e/`（110 套用例，无测试框架——Electron 自身驱动真实构建，`sendInputEvent` 模拟输入、`executeJavaScript` 断言）：
 
 ```bash
-npm run e2e                # 先构建，再依次运行 scripts/e2e/*.test.cjs
-npx electron scripts/e2e/01-file-list.test.cjs   # 单跑一套
+pnpm run e2e                # 先构建，再依次运行 scripts/e2e/*.test.cjs
+pnpm exec electron scripts/e2e/01-file-list.test.cjs   # 单跑一套
 ```
 
-需要图形会话；无头 CI 用 `xvfb-run -a npm run e2e`。已知坑点（React 受控输入、双击语义、对话框串行化延迟、会话级共享缩放）记录在 `AGENTS.md` 与 `scripts/e2e/harness.cjs`。
+需要图形会话；无头 CI 用 `xvfb-run -a pnpm run e2e`。已知坑点（React 受控输入、双击语义、对话框串行化延迟、会话级共享缩放）记录在 `AGENTS.md` 与 `scripts/e2e/harness.cjs`。
 
 ## 系统集成
 
