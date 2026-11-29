@@ -218,7 +218,68 @@ export type DragClaimResult =
   | { status: 'none' }
   | { status: 'object' };
 
+/** 配置加载诊断（与 electron/configStore.ts 的 ConfigStatus 同构） */
+export type ConfigStatus = 'ok' | 'repaired' | 'fresh';
+
+/** 启动配置快照（preload 顶层同步取得；服务模式 values 为空且 restricted=true） */
+export interface ConfigSnapshot {
+    /** 加载诊断 */
+    status: ConfigStatus;
+    /** 单调递增修订号（两个配置文件取最大值） */
+    revision: number;
+    /** 只含用户显式设置过的键（稀疏，不含默认值） */
+    values: Record<string, unknown>;
+    /** 非空表示由旧 localStorage 迁移而来 */
+    migratedFrom?: 'localstorage';
+    /** 服务模式占位：不可写、不下发全量键 */
+    restricted?: boolean;
+}
+
+/** 配置写入 / 迁移结果（与 electron/configStore.ts 的 ConfigSetResult 同构） */
+export type ConfigSetResult =
+    | { ok: true; revision: number }
+    | {
+        ok: false;
+        /** 失败类别：校验拒绝 / 版本冲突 / 落盘失败 / 已迁移 / 服务模式只读 / 载荷非法 */
+        code: 'INVALID_KEY' | 'INVALID_VALUE' | 'REVISION_CONFLICT' | 'WRITE_FAILED'
+          | 'ALREADY_MIGRATED' | 'READ_ONLY' | 'INVALID_PAYLOAD';
+        /** 出错的键（校验类错误才有） */
+        key?: string;
+        /** 错误描述 */
+        message?: string;
+        /** 当前快照（REVISION_CONFLICT 时供重读） */
+        current?: ConfigSnapshot;
+    };
+
+/** 配置诊断（不含配置值） */
+export interface ConfigDiagnostics {
+    /** 配置目录绝对路径 */
+    dir: string;
+    /** 加载诊断 */
+    status: ConfigStatus;
+    /** 当前修订号 */
+    revision: number;
+    /** 各文件的显式键数量 */
+    keys: { settings: number; state: number };
+    /** 存在的备份文件（新→旧） */
+    backups: string[];
+    /** 解析/校验失败被跳过的文件 */
+    badFiles: string[];
+    /** 加载时被丢弃的键 */
+    rejectedKeys: string[];
+    /** 缺少 checksum 的文件（人工编辑过） */
+    checksumMissing: string[];
+    /** 上次落盘失败信息 */
+    lastError?: string;
+}
+
 export interface IElectronAPI {
+    /** 启动时的配置快照（只读；运行期变更订阅在 v0 步 3 接入） */
+    configSnapshot?: ConfigSnapshot;
+    /** 配置诊断（目录/状态/修订号/坏文件；不含配置值） */
+    configDiagnostics: () => Promise<ConfigDiagnostics>;
+    /** 首次升级迁移（服务模式返回 READ_ONLY） */
+    configMigrate: (legacy: Record<string, unknown>) => Promise<ConfigSetResult>;
     getThemeCss: (customPath?: string) => Promise<string | null>;
     /**
      * 加载用户选择的 Matugen 主题（选择器 items 模式可选目录）：文件须为

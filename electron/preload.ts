@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { ConfigDiagnostics, ConfigSetResult, ConfigSnapshot } from './configStore';
 
 /** 对象写成功广播载荷（review 25 ④；与 src/types/electron.d.ts 的 ObjectWriteEvent 同构） */
 interface ObjectWriteEventPayload {
@@ -12,7 +13,35 @@ interface ObjectWriteEventPayload {
   nice?: number;
 }
 
+/**
+ * 启动配置快照：在 preload 顶层**同步**取一次。
+ *
+ * 必须在页面脚本之前拿到——`settings.uiScale` 要在 React 首帧前 `setUiZoom`
+ * （异步会让 AutoSizer 初始测量为 0、文件列表不出行），`settings.locale` 要在
+ * i18n 模块求值时可用。窗口由主进程在 `app.whenReady()` 之后创建，此时
+ * `config:snapshot` 的 handler 已注册。
+ *
+ * 任何异常都回落 `undefined`（渲染层用 schema 默认值），不让配置读失败把窗口
+ * 拖成白屏。
+ */
+const configSnapshot: ConfigSnapshot | undefined = (() => {
+  try {
+    const result = ipcRenderer.sendSync('config:snapshot') as ConfigSnapshot | undefined;
+    return result && typeof result === 'object' && 'values' in result ? result : undefined;
+  } catch (error) {
+    console.error('[config] 启动快照获取失败：', error);
+    return undefined;
+  }
+})();
+
 contextBridge.exposeInMainWorld('electron', {
+  /** 启动时的配置快照（只读；运行期变更订阅在 v0 步 3 接入） */
+  configSnapshot,
+  /** 配置诊断：目录/状态/修订号/坏文件清单（不含配置值） */
+  configDiagnostics: () => ipcRenderer.invoke('config:diagnostics') as Promise<ConfigDiagnostics>,
+  /** 首次升级迁移：把旧 localStorage 里实际存在的键交给主进程落盘（服务模式返回 READ_ONLY） */
+  configMigrate: (legacy: Record<string, unknown>) =>
+    ipcRenderer.invoke('config:migrate', legacy) as Promise<ConfigSetResult>,
   /** 读取 Matugen 主题 CSS（传 customPath 时读该文件，否则读默认 ~/.config/matugen/theme.css） */
   getThemeCss: (customPath?: string) => ipcRenderer.invoke('theme:get-css', customPath),
   /** 加载用户选择的 Matugen 配置文件/目录（css 或颜色 json；目录内自动查找） */

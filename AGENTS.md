@@ -31,6 +31,7 @@ No unit-test framework — e2e tests live in `scripts/e2e/` (Electron main-proce
 
 ## e2e 测试（scripts/e2e/）
 
+- **跑全量 e2e 必须同时开一个看护定时任务**（`automation.create`，每 3 分钟检查进程与 summary 日志，跑完自动汇总/提交并自删）——不要在会话里 sleep 轮询，也不要等用户来问进度。
 - 运行：`pnpm run e2e`（先 build 保证测最新产物）；单跑：`pnpm exec electron scripts/e2e/<name>.test.cjs`。
 - 单条迭代：`pnpm exec electron scripts/e2e/<file>.test.cjs --only <子串>`（也支持 `HOSHINEKO_E2E_ONLY`）——未命中的 `h.run` 直接跳过。
 - 用例失败会**自动留证据**：截图写到 `${HOSHINEKO_E2E_ARTIFACTS:-/tmp/opencode/artifacts}/`，并按「屏幕状态」快照输出视图/列表条数/AutoSizer/对话框/焦点/路径/rAF 是否流动——先看这两样再决定要不要复现。
@@ -153,8 +154,8 @@ No unit-test framework — e2e tests live in `scripts/e2e/` (Electron main-proce
   → 立即组/变更组字段清单、GUI 回落、sanitize 规则、测试覆盖见 `docs/选择器同步规则.md`。
 - **配置与主题的存储现状**：偏好**全部在渲染层 localStorage**（43 键：39 设置 + 4 数据），主进程不读、只在退出前 `flushStorageData()`；主题解析也在渲染层，注入 `<style id="app-theme">`（`:root` + `@media (prefers-color-scheme)`），明暗是**全局** `nativeTheme.themeSource`。
   → 键清单/默认值/同步读取点（`main.tsx` 首帧缩放、i18n 语言等）/迁移红线/插件影响见 `docs/配置与主题存储现状.md`。
-- **配置存储 v0（步 1 已落地，**未接线**）**：目标是权威移到主进程 `configStore`（`XDG_CONFIG_HOME/HoshinekoFM/` 下 `config.json` 设置 + `state.json` 数据，**稀疏 values**、默认值留 schema）；渲染层经 preload `sendSync('config:snapshot')` 拿首帧值、运行期写走 `config:set`（主进程唯一写者），picker 只拿主进程按 allowlist 构造的子集。当前**权威仍是渲染层 localStorage**——`electron/configStore.ts` / `electron/config/schema.ts` 已有加载阶梯（主文件 → `.bak` → `.bak2`）、逐键校验、checksum、原子写（0600/0700）与 18 例纯逻辑测试（`scripts/e2e/120-config-store.test.cjs`），但无 IPC、无调用方。
-  → 数据模型/IPC 契约/写入时序/六步迁移顺序见 `docs/配置存储v0设计.md`；新增配置键必须同时改 `electron/config/schema.ts`（TC-14 会对比 `src/**` 的 `useLocalStorage` 键集合）。
+- **配置存储 v0（步 1–2 已落地，权威仍是渲染层）**：目标是权威移到主进程 `configStore`（`XDG_CONFIG_HOME/HoshinekoFM/` 下 `config.json` 设置 + `state.json` 数据，**稀疏 values**、默认值留 schema）；渲染层经 preload `sendSync('config:snapshot')` 拿首帧值、运行期写走 `config:set`（主进程唯一写者），picker 只拿主进程按 allowlist 构造的子集。当前已有 `electron/configStore.ts` / `electron/config/schema.ts`（加载阶梯 主 → `.bak` → `.bak2`、逐键校验、checksum、原子写 0600/0700）、三个只读 IPC（`config:snapshot` sync / `config:diagnostics` / `config:migrate`）与 19+4 例测试；**渲染层几乎没读**（只有 `window.electron.configSnapshot` 被暴露，尚无消费方），服务模式返回空占位 `restricted`。
+  → 数据模型/IPC 契约/写入时序/六步迁移顺序见 `docs/配置存储v0设计.md`；新增配置键必须同时改 `electron/config/schema.ts`（TC-14 会对比 `src/**` 的 `useLocalStorage` 键集合）。**harness 必须同步注册 `config:snapshot`**，否则 preload 的 `sendSync` 会让窗口创建挂死。
 - **v3.0.1002 那批约定**（粘贴优先级、外部剪贴板 uri-list/图片回落、AppImage store 重打包、AMD GPU sysfs 兜底、Material Symbols 子集需 `pnpm run icons:subset`、懒加载边界、MIME 批探测并发、对象实例页轮询 `isActive` 门控、拆分约定）：
   → 见 `docs/实现约定与历史坑点.md` §v3.0.1002 约定。
 

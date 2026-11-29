@@ -50,6 +50,11 @@ export interface ConfigSnapshot {
   values: Readonly<Record<string, unknown>>;
   /** 非空表示这份配置由旧存储迁移而来（仅诊断展示，不参与逻辑） */
   migratedFrom?: 'localstorage';
+  /**
+   * 服务模式占位标记：`values` 恒为空、不可写。
+   * 按 allowlist 下发 picker 需要的最小集合在 v0 步 6 接入，见设计文档 §六。
+   */
+  restricted?: boolean;
 }
 
 /** 写入结果 */
@@ -57,8 +62,23 @@ export type ConfigSetResult =
   | { ok: true; revision: number }
   | {
     ok: false;
-    /** 失败类别：未知键 / 非法值 / 修订冲突 / 落盘失败 / 已迁移 */
-    code: 'INVALID_KEY' | 'INVALID_VALUE' | 'REVISION_CONFLICT' | 'WRITE_FAILED' | 'ALREADY_MIGRATED';
+    /**
+     * 失败类别：
+     * - `INVALID_KEY` / `INVALID_VALUE`：校验拒绝（store 层）
+     * - `REVISION_CONFLICT`：调用方版本落后（store 层）
+     * - `WRITE_FAILED`：落盘异常（store 层）
+     * - `ALREADY_MIGRATED`：已有配置文件，拒绝用旧值覆盖（store 层）
+     * - `READ_ONLY`：服务模式不可写（IPC 层）
+     * - `INVALID_PAYLOAD`：IPC 载荷格式非法（IPC 层）
+     */
+    code:
+      | 'INVALID_KEY'
+      | 'INVALID_VALUE'
+      | 'REVISION_CONFLICT'
+      | 'WRITE_FAILED'
+      | 'ALREADY_MIGRATED'
+      | 'READ_ONLY'
+      | 'INVALID_PAYLOAD';
     /** 出错的键（校验类错误才有） */
     key?: string;
     /** 错误描述（校验类错误为校验器输出，其余为异常信息） */
@@ -338,11 +358,13 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
     }
   }
 
-  /** 首次访问时加载两个文件 */
+  /** 首次访问时加载两个文件（**只读，不创建目录**） */
   function ensureLoaded(): void {
     if (loaded) return;
-    ensurePrivateDir(dir);
-    cleanupTempFiles(dir);
+    // 目录不存在 = 全新安装：此时不能为了读而把目录建出来，
+    // 否则「只看一眼配置」也会在用户 ~/.config 里留下空目录。
+    // 目录由第一次写入（set / migrate）负责创建。
+    if (fs.existsSync(dir)) cleanupTempFiles(dir);
     for (const part of PART_ORDER) loadPart(parts[part]);
     loaded = true;
   }
@@ -415,6 +437,7 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
     const touched = PART_ORDER.filter((part) => Object.keys(grouped[part]).length > 0);
     if (touched.length === 0) return { ok: true, revision: currentRevision() };
 
+    ensurePrivateDir(dir);
     const nextRevision = currentRevision() + 1;
     const previous = new Map<ConfigPart, PartState>();
     for (const part of touched) {

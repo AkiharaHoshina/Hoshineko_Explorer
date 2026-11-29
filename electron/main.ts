@@ -13,6 +13,7 @@ import type { BackendKind } from './handlers/backendInfo';
 import { registerWindowHandlers } from './handlers/window';
 import { registerThemeHandlers, startColorSchemeWatcher, stopColorSchemeWatcher } from './handlers/theme';
 import { registerPickerHandlers, type PickerConfig, type PinnedDirEntry, type PickerViewPrefs, type PickerThemeSnapshot, type PickerSettings } from './handlers/picker';
+import { createConfigStore, type ConfigSetResult } from './configStore';
 import { registerServiceBackends } from './backends';
 import { PORTAL_INTERNAL_BUS_NAME } from './portalNames';
 import { ensureLauncherEntry, removeLauncherEntry, getLauncherEntryExists, type LauncherEntryEnv, type LauncherEntryKind } from './launcherEntry';
@@ -753,6 +754,67 @@ ipcMain.handle('theme:get-css', async (_event, customPath?: unknown) => {
   } catch {
     return null;
   }
+});
+
+// ── 配置存储（v0 步 2：只读接线，权威仍在渲染层 localStorage）──
+// 步 2 只把「主进程读配置」这条链路接上，没有任何调用方真正用这些值：
+// 渲染层拿到 `window.electron.configSnapshot` 但不读它。写入口在步 5 打开。
+
+/**
+ * 配置目录：`$XDG_CONFIG_HOME/HoshinekoFM`，缺省 `~/.config/HoshinekoFM`。
+ *
+ * GUI 与服务模式**共用**这一份；服务模式只读（`config:migrate` 返回
+ * `READ_ONLY`），因此不受 userData 隔离影响。按 XDG 规范，`XDG_CONFIG_HOME`
+ * 只接受绝对路径——相对路径忽略并回落到 `~/.config`。
+ */
+const CONFIG_DIR = path.join(
+  process.env.XDG_CONFIG_HOME && path.isAbsolute(process.env.XDG_CONFIG_HOME)
+    ? process.env.XDG_CONFIG_HOME
+    : path.join(os.homedir(), '.config'),
+  'HoshinekoFM',
+);
+
+/** 主进程侧配置存储（懒加载：首次访问才读盘，只读不会创建目录） */
+const configStore = createConfigStore({ dir: CONFIG_DIR });
+
+/**
+ * 启动快照（**同步** IPC）：preload 顶层调用一次，结果挂到
+ * `window.electron.configSnapshot`，供步 3 的 `syncGet()` 使用。
+ *
+ * 为什么必须同步：`settings.uiScale` 要在 React 首帧前生效（改异步会让
+ * AutoSizer 初始测量为 0、文件列表不出行），`settings.locale` 要在 i18n
+ * 模块求值时可用。窗口总在 `app.whenReady()` 之后创建，此时 store 已能加载。
+ *
+ * 服务模式返回空占位（`restricted: true`）：picker 只该看到 allowlist 字段，
+ * 主进程侧过滤在 v0 步 6 接入。**绝不下发全量 values。**
+ */
+ipcMain.on('config:snapshot', (event) => {
+  try {
+    event.returnValue = SERVICE_ONLY_MODE
+      ? { status: 'fresh', revision: 0, values: {}, restricted: true }
+      : configStore.snapshot();
+  } catch (error) {
+    // 配置读失败不能把窗口拖成白屏：回落空快照，渲染层用 schema 默认值
+    console.error('[config] 读取启动快照失败：', error);
+    event.returnValue = { status: 'fresh', revision: 0, values: {}, restricted: false };
+  }
+});
+
+/** 诊断信息（不含配置值；服务模式也可读，便于排查） */
+ipcMain.handle('config:diagnostics', () => configStore.diagnostics());
+
+/**
+ * 首次升级迁移：把旧 localStorage 里实际存在的键交给主进程落盘。
+ *
+ * 服务模式直接拒绝（唯一写者是 GUI）；`config.json` 已存在时 store 返回
+ * `ALREADY_MIGRATED`，**绝不用旧值覆盖新配置**。
+ */
+ipcMain.handle('config:migrate', (_event, legacy: unknown): ConfigSetResult => {
+  if (SERVICE_ONLY_MODE) return { ok: false, code: 'READ_ONLY' };
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+    return { ok: false, code: 'INVALID_PAYLOAD' };
+  }
+  return configStore.migrate(legacy as Record<string, unknown>);
 });
 
 /**

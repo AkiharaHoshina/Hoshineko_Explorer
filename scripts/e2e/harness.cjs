@@ -308,6 +308,25 @@ function registerIpc() {
 
   const { startWatching, stopWatching } = require(path.join(DIST_ELECTRON, 'fsWatcher.js'));
 
+  // 配置存储（v0 步 2，与 main.ts 的 config:snapshot / config:diagnostics /
+  // config:migrate 同步）：**preload 顶层会 sendSync('config:snapshot')**，
+  // 缺这个 handler 会让窗口创建直接挂死。目录固定指向沙箱
+  // （HOSHINEKO_E2E_CONFIG_DIR 可覆盖），绝不碰真实 ~/.config。
+  const configDir = process.env.HOSHINEKO_E2E_CONFIG_DIR
+    || path.join(app.getPath('userData'), 'config');
+  const configStore = require(path.join(DIST_ELECTRON, 'configStore.js'))
+    .createConfigStore({ dir: configDir });
+  ipcMain.on('config:snapshot', (event) => {
+    event.returnValue = configStore.snapshot();
+  });
+  ipcMain.handle('config:diagnostics', () => configStore.diagnostics());
+  ipcMain.handle('config:migrate', (_event, legacy) => {
+    if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+      return { ok: false, code: 'INVALID_PAYLOAD' };
+    }
+    return configStore.migrate(legacy);
+  });
+
   // ── 以下与 main.ts 顶层直接注册的 handler 一一对应 ──
   ipcMain.handle('theme:get-css', async (_e, customPath) => {
     // 与 main.ts 同步：指定 Matugen 配置文件时读它，否则回落默认路径

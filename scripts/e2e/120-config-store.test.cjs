@@ -299,6 +299,14 @@ test('TC-17 get() 返回深拷贝；has() 只认显式键', () => {
   assert.strictEqual(store.has('settings.iconSize'), false, '默认值不算显式设置');
 });
 
+test('TC-19 只读访问不创建配置目录', () => {
+  const dir = path.join(tempDir(), 'not-created');
+  const store = createConfigStore({ dir });
+  assert.strictEqual(store.snapshot().status, 'fresh');
+  store.diagnostics();
+  assert.strictEqual(fs.existsSync(dir), false, '只读不应在用户 config 下留空目录');
+});
+
 test('TC-18 expectedRevision 冲突 → 不写盘', () => {
   const dir = tempDir();
   const store = createConfigStore({ dir });
