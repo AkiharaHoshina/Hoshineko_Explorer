@@ -15,7 +15,8 @@ No `typecheck` script — run `pnpm exec tsc -b` or `pnpm exec tsc --noEmit` for
 No unit-test framework — e2e tests live in `scripts/e2e/` (Electron main-process driven, no deps; see below).
 
 - **包管理器是 pnpm（v4.0.1000 起）**：`pnpm-lock.yaml` 是唯一锁文件，`package.json` 带
-  `packageManager: pnpm@12.18.0`。不要再生成 `package-lock.json`、也不要用 `npm install` / `npx`——
+  `packageManager` 固定 pnpm（当前 12.24.0，`corepack up` 升级会连 `+sha512` 一起写）。
+  不要再生成 `package-lock.json`、也不要用 `npm install` / `npx`——
   两种布局混用会让 `node_modules` 半坏（本轮迁移前正是该状态）。
 - **pnpm 12 构建脚本审批**：`pnpm-workspace.yaml` 的 `allowBuilds` 必须保留 `esbuild: true`、
   `node-pty: true`（否则 Vite 构建缺 esbuild 二进制、终端原生模块不编译）、`electron: true`；
