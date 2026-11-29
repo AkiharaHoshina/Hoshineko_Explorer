@@ -23,13 +23,14 @@ const path = require('path');
     h.makeFileTree(dir, tree);
   };
 
-  /** localStorage 预置视图/分组 + reload（确定性切换）。
-   *  注意：useLocalStorage 存 JSON——setItem 值须带引号（双重
-   *  stringify），否则 parse 失败回落默认值。reload 后侧边栏位置列表
+  /** 配置预置视图/分组 + reload（确定性切换）。
+   *  走 h.setConfig（配置是权威源；写旧存储再 reload 只在「配置还没建出来」
+   *  时会被迁移一次，同一进程第二次种值会被忽略）。reload 后侧边栏位置列表
    *  异步到达会把内容区整体移位（AGENTS 46 坑）——真实点击前必须
    *  等布局稳定（sleep 900ms 兜底） */
   const seedSettings = async (win, { viewMode, groupingEnabled }) => {
-    await h.js(win, `localStorage.setItem('settings.viewMode', ${JSON.stringify(JSON.stringify(viewMode))}); localStorage.setItem('settings.groupingEnabled', ${JSON.stringify(JSON.stringify(groupingEnabled))}); location.reload(); true`);
+    h.setConfig({ 'settings.viewMode': viewMode, 'settings.groupingEnabled': groupingEnabled });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 1`, { timeout: 15000 });
     await h.sleep(900);
   };

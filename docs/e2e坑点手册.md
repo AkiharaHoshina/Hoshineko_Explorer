@@ -227,6 +227,14 @@
     应用随后的一次写入覆盖。做法：`h.setConfig(...)` 放在 `createTestWindow` 之前。
     `sidebar.pinned` 之类只在用户操作时写，可以中途种。
 
+  - **影子副本的 `storage` 事件是回声，不能回写配置**（v0 步 6b，e2e 94）：
+    配置广播 → 各窗口写影子副本 → 别的窗口收到 `storage` 事件。若把它当
+    「另一个窗口的用户改动」再 `config:set`，一条晚到的旧回声就能把刚写入的
+    新值覆盖回去（94d：刚固定的搜索项在点击前消失，整文件跑约 1/3 失败、
+    单跑却 6/6 通过——多窗口是前提）。现在 storage 只更新本地状态且同值跳过。
+    随之而来的约束：**设置种子一律走 `h.setConfig()`**，不要「写 localStorage 再
+    reload」——迁移只补缺失键，同一进程第二次种值会被 `settings` 文件已存在拒掉。
+
   - **假 sysfs 设备必须连 `system:write-object` 一起 mock**（e2e 98d，实测）：
     用例里 `system:read-object` 返回 `{ kind:'backlight', writable:true }` 让滑条
     可动，但真正写入走的是 `system:write-object` → `/sys/class/backlight/<假 id>`；
