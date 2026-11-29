@@ -61,8 +61,35 @@ const path = require('path');
       '侧边栏应渲染两个固定目录条目',
     );
 
-    // 点击固定条目 → 导航到固定目录
-    await h.clickEl(picker, `.sidebar-item[data-sidebar-target="place:${pin1}"]`);
+    // 点击固定条目 → 导航到固定目录。
+    // Places 分页的硬规则（见 `docs/e2e坑点手册.md`）：全部页常驻 DOM，非当前页
+    // `display:none`（rect 为 0）。固定项段可能落在第 2 页——坐标点击前必须先
+    // 切到它所在页，否则事件会落到别处（此前靠「固定项恰好停在第 1 页」才过）。
+    const pinItem = `.sidebar-item[data-sidebar-target="place:${pin1}"]`;
+    const pageIndex = await h.js(picker, `(() => {
+      const pages = [...document.querySelectorAll('.sidebar-page')];
+      return pages.findIndex((p) => p.querySelector(${JSON.stringify(pinItem)}));
+    })()`);
+    h.assert.ok(pageIndex.value >= 0, '固定项应渲染在某个 Places 页里');
+    const activeIndex = await h.js(picker, `(() => [...document.querySelectorAll('.sidebar-page')].findIndex((p) => p.hasAttribute('data-active')))()`);
+    if (activeIndex.value !== pageIndex.value) {
+      const switched = await h.js(picker, `(() => {
+        const dot = document.querySelectorAll('.sidebar-dot')[${pageIndex.value}];
+        if (!dot) return false;
+        dot.click();
+        return true;
+      })()`, true);
+      h.assert.ok(switched.value, '应能切换到固定项所在的 Places 页');
+      await h.waitFor(picker, `[...document.querySelectorAll('.sidebar-page')].findIndex((p) => p.hasAttribute('data-active')) === ${pageIndex.value}`);
+    }
+    // 布局完成前 rect 可能还是 0×0，等有尺寸再点
+    await h.waitFor(picker, `(() => {
+      const el = document.querySelector(${JSON.stringify(pinItem)});
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    })()`);
+    await h.clickEl(picker, pinItem);
     await h.waitFor(picker, `!!document.querySelector('.file-list-item[data-path="${pin1}/a.txt"]')`);
     await h.js(picker, `window.electron.resolvePicker(null); true`);
     {

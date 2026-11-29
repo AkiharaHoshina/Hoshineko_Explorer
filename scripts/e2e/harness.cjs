@@ -142,6 +142,24 @@ function setPickerSnapshotInjection(enabled) {
 }
 
 /**
+ * 服务模式配置快照模拟（v0 步 6b）：置 true 后新建窗口的 preload 会拿到
+ * `restricted: true` + 选择器白名单子集（与 main.ts 的 SERVICE_ONLY_MODE 一致）。
+ * 须在创建目标窗口之前调用（快照在 preload 顶层只取一次）。
+ *
+ * @type {boolean}
+ */
+let restrictedConfigSnapshot = false;
+
+/**
+ * 设置「服务模式配置快照」模拟开关。
+ *
+ * @param {boolean} enabled - 是否只下发白名单子集
+ */
+function setRestrictedConfigSnapshot(enabled) {
+  restrictedConfigSnapshot = Boolean(enabled);
+}
+
+/**
  * 校验选择器设置快照（与 main.ts sanitizePickerSettings 同步）：
  * 任一字段非法则整体丢弃返回 null（不注入）。locale 可选（老版本
  * 快照无该字段仍可用）：'auto' 或 `xx-XX` 形态。
@@ -330,6 +348,19 @@ function registerIpc() {
   const configStore = require(path.join(DIST_ELECTRON, 'configStore.js'))
     .createConfigStore({ dir: configDir });
   ipcMain.on('config:snapshot', (event) => {
+    // 服务模式模拟（v0 步 6b）：只下发选择器白名单子集，restricted=true
+    if (restrictedConfigSnapshot) {
+      const { buildPickerConfigValues } = require(
+        path.join(DIST_ELECTRON, 'config/pickerAllowlist.js'),
+      );
+      event.returnValue = {
+        status: 'fresh',
+        revision: 0,
+        values: buildPickerConfigValues(configStore),
+        restricted: true,
+      };
+      return;
+    }
     const snap = configStore.snapshot();
     // 与 main.ts 同步：把合并队列里未落盘的写并入快照（新窗口首帧用）
     event.returnValue = Object.keys(pendingConfigPatch).length === 0
@@ -1662,6 +1693,7 @@ module.exports = {
   unsetConfig: (keys) => unsetConfigImpl(keys),
   createTestWindow,
   setPickerSnapshotInjection,
+  setRestrictedConfigSnapshot,
   getWindows,
   sleep,
   js,

@@ -13,9 +13,11 @@
  *
  * 回退规则（顺序固定）：
  * 1. 没有快照（非 Electron 环境 / preload 读取异常）→ 旧 localStorage；
- * 2. 快照 `restricted`（服务模式）或 `status === 'fresh'`（还没有配置文件，
- *    尚未迁移）→ 旧 localStorage——此时它才是当前唯一的数据源；
- * 3. 快照 `ok` / `repaired`：键存在就用配置值，**不存在就返回调用方给的
+ * 2. 快照 `restricted`（服务模式）→ **只读白名单子集**：白名单里有键用配置值，
+ *    缺键回落旧 localStorage（保住选择器自己的会话级覆盖，v0 步 6b）；
+ * 3. 快照 `status === 'fresh'`（还没有配置文件，尚未迁移）→ 旧 localStorage
+ *    ——此时它才是当前唯一的数据源；
+ * 4. 快照 `ok` / `repaired`：键存在就用配置值，**不存在就返回调用方给的
  *    默认值**（`values` 是稀疏的：缺键 = 用户从未修改过）。
  *
  * 注意本模块**不能 import 任何有副作用的模块**：它必须能在 `i18n` 之前求值。
@@ -87,8 +89,18 @@ export function clearRuntimeValue(key: string): void {
 export function syncGet<T>(key: string, fallback: T): T {
   if (runtimeValues.has(key)) return runtimeValues.get(key) as T;
   const snap = snapshot();
-  // 配置尚未接管：没有快照、服务模式占位、或磁盘上还没有配置文件
-  if (!snap || snap.restricted || snap.status === 'fresh') {
+  // 没有快照：非 Electron 环境，旧存储是唯一数据源
+  if (!snap) return readLegacy(key, fallback);
+  // 服务模式（只读白名单子集）：命中白名单键用配置值；不在白名单里的键
+  // （以及白名单里但用户从未设置过的键）仍回落旧存储——选择器自己的
+  // 会话级覆盖（排序/分组/视图）靠它跨窗口保留。
+  if (snap.restricted) {
+    return Object.prototype.hasOwnProperty.call(snap.values, key)
+      ? (snap.values[key] as T)
+      : readLegacy(key, fallback);
+  }
+  // 配置尚未接管：磁盘上还没有配置文件
+  if (snap.status === 'fresh') {
     return readLegacy(key, fallback);
   }
   if (Object.prototype.hasOwnProperty.call(snap.values, key)) {

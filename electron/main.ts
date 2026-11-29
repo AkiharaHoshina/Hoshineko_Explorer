@@ -15,6 +15,7 @@ import { registerThemeHandlers, startColorSchemeWatcher, stopColorSchemeWatcher 
 import { registerPickerHandlers, type PickerConfig, type PinnedDirEntry, type PickerViewPrefs, type PickerThemeSnapshot, type PickerSettings } from './handlers/picker';
 import { createConfigStore, type ConfigChange, type ConfigSetResult } from './configStore';
 import { startConfigWatch, type ConfigWatcherHandle } from './config/watcher';
+import { buildPickerConfigValues } from './config/pickerAllowlist';
 import { CONFIG_KEYS, type ConfigKey } from './config/schema';
 import { registerServiceBackends } from './backends';
 import { PORTAL_INTERNAL_BUS_NAME } from './portalNames';
@@ -826,13 +827,19 @@ function stopConfigWatcher(): void {
  * AutoSizer 初始测量为 0、文件列表不出行），`settings.locale` 要在 i18n
  * 模块求值时可用。窗口总在 `app.whenReady()` 之后创建，此时 store 已能加载。
  *
- * 服务模式返回空占位（`restricted: true`）：picker 只该看到 allowlist 字段，
- * 主进程侧过滤在 v0 步 6 接入。**绝不下发全量 values。**
+ * 服务模式返回**白名单子集**（`restricted: true`）：picker 只该看到画界面
+ * 需要的 16 个键，其余个性化设置一律不下发（见 `config/pickerAllowlist.ts`）。
+ * **绝不下发全量 values。**
  */
 ipcMain.on('config:snapshot', (event) => {
   try {
     if (SERVICE_ONLY_MODE) {
-      event.returnValue = { status: 'fresh', revision: 0, values: {}, restricted: true };
+      event.returnValue = {
+        status: 'fresh',
+        revision: 0,
+        values: buildPickerConfigValues(configStore),
+        restricted: true,
+      };
       return;
     }
     const snap = configStore.snapshot();

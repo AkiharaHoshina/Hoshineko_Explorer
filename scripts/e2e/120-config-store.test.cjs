@@ -432,6 +432,40 @@ test('TC-27 reloadIfChanged 同时跟随 state.json（固定项/最近访问）'
   assert.strictEqual(store.has('sidebar.pinned'), false);
 });
 
+test('TC-28 选择器白名单：只含白名单键、不泄漏其他键、每次返回新对象', () => {
+  const { PICKER_ALLOWLIST, buildPickerConfigValues } = require(
+    path.join(distDir, 'config/pickerAllowlist.js'),
+  );
+  assert.strictEqual(PICKER_ALLOWLIST.length, 16, '白名单大小应固定为 16（改动需同步文档）');
+  for (const key of PICKER_ALLOWLIST) {
+    assert.ok(CONFIG_KEYS[key], `${key} 必须仍是合法配置键`);
+  }
+
+  const dir = tempDir();
+  const store = createConfigStore({ dir });
+  store.set({
+    'settings.viewMode': 'grid',
+    'settings.previewWidth': 55,
+    'settings.calculateDirSize': false,
+    'settings.newTabPath': '/tmp',
+    'sidebar.pinned': [],
+  });
+
+  const values = buildPickerConfigValues(store);
+  assert.deepStrictEqual(
+    Object.keys(values).sort(),
+    ['settings.viewMode', 'sidebar.pinned'],
+    '只应包含白名单内且用户显式设置过的键',
+  );
+  assert.strictEqual(values['settings.previewWidth'], undefined);
+  assert.strictEqual(values['settings.calculateDirSize'], undefined);
+  assert.strictEqual(values['settings.newTabPath'], undefined);
+
+  const again = buildPickerConfigValues(store);
+  assert.notStrictEqual(again, values, '每次都应构造新对象（不透传内部引用）');
+  assert.deepStrictEqual(again, values);
+});
+
 // ── 运行 ────────────────────────────────────────────────────────────────────
 let failed = 0;
 for (const [name, fn] of cases) {
