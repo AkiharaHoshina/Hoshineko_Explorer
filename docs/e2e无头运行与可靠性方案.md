@@ -216,9 +216,29 @@ echo "===== HEADLESS pass=$pass fail=$fail"
 
 验证记录（`mutter --headless`，虚拟显示器 1400×900 与 1920×1080 各跑过）：
 
-- `15-title-bar`：两档分辨率各 4 次 / 2 次连跑全绿；
-- `105-dashboard-off-startup`：1400×900 连跑 3 次（12 例）+ 1920×1080 1 次全绿；
-- 全量 124 套：见后续专项跑（`RETRIED` 列表单独统计）。
+**单套连跑**
+
+- `15-title-bar`：1400×900 连跑 4 次、1920×1080 连跑 2 次，全绿；
+- `105-dashboard-off-startup`：1400×900 连跑 3 次（每次 4 例）+ 1920×1080 1 次，全绿。
+
+**全量 124 套（2026-11-29，`mutter --headless --virtual-monitor 1920x1080`，失败重试 1 次）**
+
+```
+===== HEADLESS pass=121 fail=3
+FAILED: 21-keyboard-nav / 22-dir-size / 69-settings-appearance-preview
+```
+
+- **重试后通过的 flake：0 例**——`RETRIED` 列表恰好等于 `FAILED` 列表（这 3 套两次都没过），
+  说明本轮没有「靠重试蒙过去」的用例，剩下的 3 套是**确定性失败**，需单独定位。
+- 桌面侧：niri 窗口数跑前/跑后不变，全程无测试窗口出现在真实会话。
+
+**剩余 3 套的待办**（下一轮 `--only` 单条迭代；先看自动截图 + 「屏幕状态」快照）：
+
+| 套件 | 状态 |
+| --- | --- |
+| `21-keyboard-nav` | 确定性失败，未定位 |
+| `22-dir-size` | 确定性失败（疑似真实 `du -sb` 耗时/环境依赖），未定位 |
+| `69-settings-appearance-preview` | 确定性失败，未定位 |
 
 ## 六、已知限制（不做的事）
 
