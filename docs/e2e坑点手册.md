@@ -210,5 +210,30 @@
     加载完」时，往临时目录塞 4000 个文件把加载拉长，竞态从「几十次一次」变成
     「3/3 全中」，然后才谈修法。比反复跑全量高效得多，也避免「重试绿了就算过」。
 
+  - **e2e 跑的是 `dist/`：改了 `src/` 必须重新 `pnpm run build`**（v0 步 5 踩中）：
+    改完 `App.tsx` 直接跑用例，测的是旧构建，表现为「代码明明改了却完全没生效」。
+    同理**不要在全量 e2e 运行期间构建**——`dist-electron` 被重写时正好有套件在
+    require，会读到半截产物（实测 `ReferenceError: migrate is not defined` +
+    WATCHDOG TIMEOUT，看起来像产品坏了）。
+  - **种设置数据用 `h.setConfig()`，不要写 localStorage 再 reload**（v0 步 5）：
+    配置是权威源，旧存储只是影子副本；`localStorage.setItem` 在配置已存在时
+    根本不会被读到。`h.setConfig` / `h.unsetConfig` 走真实 store（schema 校验 +
+    `config:changed` 广播），语义等同「用户上次会话改过 / 从没改过」。
+    15/111/114/115/117/119 已按此迁移。
+
+  - **应用托管的「数据键」要在建窗之前种**（v0 步 5，e2e 29/97）：`dashboard.recent`
+    在打开目录时被 `addToRecents` 重写、`dashboard.pinned` 在「首启」时被默认值播种
+    （判断见 `hasStoredValue`）。窗口已经打开后再 `h.setConfig` 这两个键，会被
+    应用随后的一次写入覆盖。做法：`h.setConfig(...)` 放在 `createTestWindow` 之前。
+    `sidebar.pinned` 之类只在用户操作时写，可以中途种。
+
+  - **`/tmp` 被自己的临时目录塞满 → 整轮 e2e 从某一套起全线失败**（实测）：
+    每个用例一个独立进程、`mkdtempSync` 建的沙箱不会自动清理；一天十几轮全量后
+    堆到 8947 个目录、tmpfs 用到 80%，此后所有套件报
+    `复制 … 失败：Unknown system error -122`（EDQUOT 磁盘配额）与
+    `Failed to write fake index file`，看起来像产品崩了。
+    harness 现在会在退出时删自己建的目录、启动时清 3 小时前的残留；
+    看到 `-122` 先 `df -h /tmp` 与 `ls -d /tmp/hoshineko-e2e-* | wc -l`。
+
 
 - harness 有 120s 全局看门狗，任何挂起会强制退出并报 WATCHDOG TIMEOUT。

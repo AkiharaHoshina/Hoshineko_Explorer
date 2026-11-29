@@ -86,7 +86,7 @@ const fs = require('fs');
         await h.clickAt(win, r.value.x, r.value.y, { clickCount: 2 });
       };
       const setNewTabPath = async (value) => {
-        await h.js(win, `localStorage.setItem('settings.newTabPath', JSON.stringify(${JSON.stringify(value)})); true`);
+        h.setConfig({ 'settings.newTabPath': value });
         win.webContents.reload();
         await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
         await h.sleep(400);

@@ -319,6 +319,57 @@ test('TC-18 expectedRevision 冲突 → 不写盘', () => {
   assert.strictEqual(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'), before);
 });
 
+test('TC-20 unset 删除显式键：值回默认来源，文件保留为空 values', () => {
+  const dir = tempDir();
+  const store = createConfigStore({ dir });
+  store.set({ 'settings.iconSize': 64, 'settings.locale': 'en-US' });
+  const result = store.unset(['settings.iconSize']);
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(store.has('settings.iconSize'), false);
+  assert.strictEqual(store.get('settings.iconSize'), undefined);
+  assert.strictEqual(store.get('settings.locale'), 'en-US', '未删除的键不受影响');
+  // 文件仍在（否则状态会退回 fresh，让旧 localStorage 复活）
+  const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
+  assert.deepStrictEqual(onDisk.values, { 'settings.locale': 'en-US' });
+  assert.strictEqual(store.snapshot().status, 'ok');
+});
+
+test('TC-21 unset 未知键整体拒绝，不改文件', () => {
+  const dir = tempDir();
+  const store = createConfigStore({ dir });
+  store.set({ 'settings.iconSize': 64 });
+  const before = fs.readFileSync(path.join(dir, 'config.json'), 'utf8');
+  const result = store.unset(['settings.iconSize', 'settings.bogus']);
+  assert.strictEqual(result.ok, false);
+  assert.strictEqual(result.code, 'INVALID_KEY');
+  assert.strictEqual(result.key, 'settings.bogus');
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'), before);
+});
+
+test('TC-22 unset 没有显式键时不建文件、不动 revision', () => {
+  const dir = tempDir();
+  const store = createConfigStore({ dir });
+  const result = store.unset(['settings.iconSize']);
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.revision, 0);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'config.json')), false);
+  assert.strictEqual(store.snapshot().status, 'fresh');
+});
+
+test('TC-23 unset 删除最后一个键后仍可再次写入（文件存在）', () => {
+  const dir = tempDir();
+  const store = createConfigStore({ dir });
+  store.set({ 'settings.iconSize': 64 });
+  store.unset(['settings.iconSize']);
+  assert.strictEqual(store.snapshot().status, 'ok');
+  const again = store.set({ 'settings.iconSize': 96 });
+  assert.strictEqual(again.ok, true);
+  assert.strictEqual(store.get('settings.iconSize'), 96);
+  // 重新加载仍能看到（文件内容一致）
+  const reloaded = createConfigStore({ dir });
+  assert.strictEqual(reloaded.get('settings.iconSize'), 96);
+});
+
 // ── 运行 ────────────────────────────────────────────────────────────────────
 
 let failed = 0;

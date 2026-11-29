@@ -21,12 +21,10 @@ const h = require('./harness.cjs');
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
     await h.sleep(400);
 
-    /** 写设置（useLocalStorage 以 JSON 存储：字符串值需双层 stringify） */
+    /** 写设置（配置是权威源；旧存储只是影子副本） */
     const setPride = async (flagId) => {
-      await h.js(
-        win,
-        `localStorage.setItem('settings.prideAccent', ${JSON.stringify(JSON.stringify(flagId))}); location.reload(); true`,
-      );
+      h.setConfig({ 'settings.prideAccent': flagId });
+      win.webContents.reload();
       await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 8000 });
       await h.sleep(400);
     };

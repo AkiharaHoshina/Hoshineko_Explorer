@@ -28,7 +28,7 @@ const h = require('./harness.cjs');
     // 强制开启标题栏（本机 niri 跟随系统默认隐藏）→ 重载生效；
     // 跑马灯默认关闭（v0.11.34 起首次使用默认关）：标题断言依赖
     // .marquee-container（禁用分支无该类），一并强制开启
-    await h.js(win, `localStorage.setItem('settings.titleBar', 'true'); localStorage.setItem('settings.marqueeEnabled', 'true'); true`);
+    h.setConfig({ 'settings.titleBar': true, 'settings.marqueeEnabled': true });
     win.webContents.reload();
     await h.waitFor(win, `!!document.querySelector('.title-bar')`);
 
@@ -38,10 +38,10 @@ const h = require('./harness.cjs');
     h.assert.strictEqual(win.getTitle(), dirName, 'Electron 窗口标题应同步');
 
     // 完整路径开关：settings.showFullPathTitle=true → 重载 → 显示完整路径
-    await h.js(win, `localStorage.setItem('settings.showFullPathTitle', 'true'); true`);
+    h.setConfig({ 'settings.showFullPathTitle': true });
     win.webContents.reload();
     await h.waitFor(win, `document.querySelector('.title-bar-title .marquee-container')?.title === ${JSON.stringify(dir)}`);
-    await h.js(win, `localStorage.removeItem('settings.showFullPathTitle'); true`);
+    h.unsetConfig(['settings.showFullPathTitle']);
     win.webContents.reload();
     await h.waitFor(win, `!!document.querySelector('.title-bar')`);
     await h.waitFor(win, `document.querySelector('.title-bar-title .marquee-container')?.title === ${JSON.stringify(dirName)}`);
@@ -197,7 +197,7 @@ const h = require('./harness.cjs');
     // capturePage 只能偶发踢活，实测 4 连跑会反复挂）。新窗口不受影响
     // （harness 建窗即 pumpFrames）。
     delete process.env.XDG_CURRENT_DESKTOP;
-    await h.js(win, `localStorage.removeItem('settings.titleBar'); true`);
+    h.unsetConfig(['settings.titleBar']);
     // 先建新窗口、再关旧的：Electron 默认「最后一个窗口关闭即退出」，
     // 先关会让测试进程静默死亡（无任何输出）。
     const staleWin = win;

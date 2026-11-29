@@ -32,7 +32,7 @@ const path = require('path');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 3`);
     // 跑马灯默认关闭（v0.11.34 起）：组头跑马灯容器断言依赖开启态
-    await h.js(win, `localStorage.setItem('settings.marqueeEnabled', 'true'); true`);
+    h.setConfig({ 'settings.marqueeEnabled': true });
     win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 3`);
 
@@ -129,7 +129,8 @@ const path = require('path');
       await h.waitFor(win, `document.querySelector('.file-list-item.selected')?.dataset.path === ${JSON.stringify(`${dir}/proc-data.txt`)}`, { timeout: 8000 });
 
       // ── 关闭搜索分类：回到语义分组（组头不再是目录路径）──
-      await h.js(win, `localStorage.setItem('settings.searchGroupByDir', JSON.stringify(false)); location.reload();`);
+      h.setConfig({ 'settings.searchGroupByDir': false });
+      win.webContents.reload();
       await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/other.txt"]')`);
       await h.searchViaOmnibar(win, 'proc');
       await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/sub/proc-nested.txt"]')`, { timeout: 8000 });

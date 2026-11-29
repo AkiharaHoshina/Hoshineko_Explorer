@@ -13,7 +13,8 @@ import type { BackendKind } from './handlers/backendInfo';
 import { registerWindowHandlers } from './handlers/window';
 import { registerThemeHandlers, startColorSchemeWatcher, stopColorSchemeWatcher } from './handlers/theme';
 import { registerPickerHandlers, type PickerConfig, type PinnedDirEntry, type PickerViewPrefs, type PickerThemeSnapshot, type PickerSettings } from './handlers/picker';
-import { createConfigStore, type ConfigSetResult } from './configStore';
+import { createConfigStore, type ConfigChange, type ConfigSetResult } from './configStore';
+import { CONFIG_KEYS, type ConfigKey } from './config/schema';
 import { registerServiceBackends } from './backends';
 import { PORTAL_INTERNAL_BUS_NAME } from './portalNames';
 import { ensureLauncherEntry, removeLauncherEntry, getLauncherEntryExists, type LauncherEntryEnv, type LauncherEntryKind } from './launcherEntry';
@@ -442,6 +443,10 @@ async function createWindow(
     startupSelect?: { fileName: string; openProperties?: boolean };
   } = {},
 ): Promise<BrowserWindow> {
+  // 新窗口的配置快照在 preload 里**同步**取，必须先把 200 ms 合并队列里
+  // 待写的设置落盘——否则「关掉设置立刻打开选择器」会拿到落后一拍的值
+  // （e2e 50/54 的 GUI 模式回落即此场景）。flush 是同步实现，代价一次 fsync。
+  flushConfigWrites();
   const isPicker = options.picker === true;
   // 服务模式选择器：userData 隔离读不到 GUI 的 localStorage（侧边栏
   // 固定项、视图模式、主题等），主进程从 GUI userData 的快照文件补齐注入。
@@ -791,9 +796,16 @@ const configStore = createConfigStore({ dir: CONFIG_DIR });
  */
 ipcMain.on('config:snapshot', (event) => {
   try {
-    event.returnValue = SERVICE_ONLY_MODE
-      ? { status: 'fresh', revision: 0, values: {}, restricted: true }
-      : configStore.snapshot();
+    if (SERVICE_ONLY_MODE) {
+      event.returnValue = { status: 'fresh', revision: 0, values: {}, restricted: true };
+      return;
+    }
+    const snap = configStore.snapshot();
+    // 把 200 ms 合并队列里还没落盘的写合并进快照：新窗口的 preload 用快照当
+    // 首帧数据，「刚改完设置立刻打开选择器」不能拿到落后一拍的值。
+    event.returnValue = Object.keys(pendingConfigPatch).length === 0
+      ? snap
+      : { ...snap, values: Object.freeze({ ...snap.values, ...pendingConfigPatch }) };
   } catch (error) {
     // 配置读失败不能把窗口拖成白屏：回落空快照，渲染层用 schema 默认值
     console.error('[config] 读取启动快照失败：', error);
@@ -819,46 +831,158 @@ ipcMain.handle('config:migrate', (_event, legacy: unknown): ConfigSetResult => {
 });
 
 /**
+ * 同步迁移（**preload 顶层、取快照之前**调用）。
+ *
+ * 为什么必须同步：渲染层首帧读的是 preload 拿到的快照。若迁移晚一步完成，
+ * 快照里就没有刚迁移的键，hook 会先按默认值渲染并**写回**，把用户的旧设置
+ * 覆盖掉（快照是静态的，不会自愈）。
+ *
+ * 放在 preload 而不是渲染层模块求值：每个新窗口（含选择器）建窗时都会先
+ * 补齐一次，保证「配置已创建但旧存储还有没迁移的键」的窗口也能读到旧值。
+ * `migrate` 只补缺失键，重复调用是廉价的（settings 文件存在即返回）。
+ */
+ipcMain.on('config:migrate-sync', (event, legacy: unknown) => {
+  if (SERVICE_ONLY_MODE) {
+    event.returnValue = { ok: false, code: 'READ_ONLY' };
+    return;
+  }
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+    event.returnValue = { ok: false, code: 'INVALID_PAYLOAD' };
+    return;
+  }
+  try {
+    event.returnValue = configStore.migrate(legacy as Record<string, unknown>);
+  } catch (error) {
+    console.error('[config] 同步迁移失败：', error);
+    event.returnValue = { ok: false, code: 'WRITE_FAILED', message: String(error) };
+  }
+});
+
+/**
  * 把一次成功写入按**单键**广播给所有窗口（含选择器窗口）。
  *
  * 为什么按单键而不是整份快照：渲染层的消费方是 `useLocalStorage`（每个
  * 实例只关心自己那个键），整份广播会让 60 多个 hook 全部重新渲染。载荷里
  * 带 `revision`，订阅方可用它丢弃乱序的旧消息。
  *
- * @param key - 被写入的键
- * @param value - 写入后的值（已通过 schema 校验）
- * @param revision - 本次写入后的全局修订号
+ * @param change - 单键变更载荷（`removed: true` 表示恢复默认删除了该键）
  */
-function broadcastConfigChange(key: string, value: unknown, revision: number): void {
+function broadcastConfigChange(change: ConfigChange): void {
   for (const win of getWindows()) {
     if (win.isDestroyed()) continue;
-    win.webContents.send('config:changed', { key, value, revision });
+    win.webContents.send('config:changed', change);
   }
+}
+
+/** 配置写入合并窗口（ms）：一次拖动/连续开关只落盘一次 */
+const CONFIG_WRITE_MERGE_MS = 200;
+
+/** 待落盘的键值（同键后写覆盖前写） */
+let pendingConfigPatch: Record<string, unknown> = {};
+/** 等待本次落盘结果的 IPC 调用方 */
+let pendingConfigResolvers: Array<(result: ConfigSetResult) => void> = [];
+/** 合并定时器（null = 没有待落盘内容） */
+let configFlushTimer: NodeJS.Timeout | null = null;
+
+/**
+ * 立即把待写内容落盘并广播。
+ *
+ * 同步实现：`configStore.set` 是同步的（临时文件 + fsync + rename），
+ * 因此退出前的 flush 也能在 `before-quit` 里跑完。
+ *
+ * @returns 本次落盘结果
+ */
+function flushConfigWrites(): ConfigSetResult {
+  if (configFlushTimer) {
+    clearTimeout(configFlushTimer);
+    configFlushTimer = null;
+  }
+  const patch = pendingConfigPatch;
+  const resolvers = pendingConfigResolvers;
+  pendingConfigPatch = {};
+  pendingConfigResolvers = [];
+
+  if (Object.keys(patch).length === 0) {
+    const idle: ConfigSetResult = { ok: true, revision: configStore.snapshot().revision };
+    for (const resolve of resolvers) resolve(idle);
+    return idle;
+  }
+
+  const result = configStore.set(patch);
+  if (result.ok) {
+    // 写入值已过 schema 校验；广播前深拷贝，避免与 store 内部状态共享引用
+    //（广播跨进程会结构化克隆，但同进程的 e2e harness 不会）
+    for (const [key, value] of Object.entries(patch)) {
+      broadcastConfigChange({ key, value: structuredClone(value), revision: result.revision });
+    }
+  }
+  for (const resolve of resolvers) resolve(result);
+  return result;
 }
 
 /**
  * 配置写入（唯一写入口）。
  *
- * 渲染层在 v0 步 4 只用它做「运行期变更 → 广播」这条链路；真正的写入
- * 切换（`useLocalStorage` 的 setter 改走这里）在步 5。服务模式拒绝写：
- * picker 的偏好是会话级覆盖，不落盘（见设计稿 §六）。
+ * 渲染层的 `useLocalStorage` 在 v0 步 5 起改走这里；旧 localStorage 只作为
+ * 影子副本继续写（回滚与既有测试依赖），**读取不看它**。
+ *
+ * 无 `expectedRevision` 的写入进 200 ms 合并队列（拖动改宽度、连续开关这种
+ * 高频场景只落盘一次）；带 CAS 的写入立即执行，避免版本语义被合并推迟。
+ * 退出前由 `before-quit` 调 `flushConfigWrites()` 兜底，不丢最后一次改动。
+ *
+ * 服务模式拒绝写：picker 的偏好是会话级覆盖，不落盘（见设计稿 §六）。
  *
  * @param patch - 键值对批次（可跨 `config.json` / `state.json`）
  * @param expectedRevision - 可选 CAS：与当前修订号不符时返回 `REVISION_CONFLICT`
  * @returns 写入结果；成功时会向所有窗口广播 `config:changed`
  */
-ipcMain.handle('config:set', (_event, patch: unknown, expectedRevision?: unknown): ConfigSetResult => {
+ipcMain.handle('config:set', (_event, patch: unknown, expectedRevision?: unknown): ConfigSetResult | Promise<ConfigSetResult> => {
   if (SERVICE_ONLY_MODE) return { ok: false, code: 'READ_ONLY' };
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     return { ok: false, code: 'INVALID_PAYLOAD' };
   }
   const expected = typeof expectedRevision === 'number' ? expectedRevision : undefined;
-  const result = configStore.set(patch as Record<string, unknown>, expected);
+  if (expected !== undefined) {
+    // CAS：先落盘未决写入，保证比较的是磁盘上的最新修订号
+    flushConfigWrites();
+    const result = configStore.set(patch as Record<string, unknown>, expected);
+    if (result.ok) {
+      for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
+        broadcastConfigChange({ key, value: structuredClone(value), revision: result.revision });
+      }
+    }
+    return result;
+  }
+
+  Object.assign(pendingConfigPatch, patch);
+  return new Promise<ConfigSetResult>((resolve) => {
+    pendingConfigResolvers.push(resolve);
+    if (!configFlushTimer) {
+      configFlushTimer = setTimeout(flushConfigWrites, CONFIG_WRITE_MERGE_MS);
+    }
+  });
+});
+
+/**
+ * 恢复默认设置：删除所有 `part: 'settings'` 的键（**删键而非写默认值**）。
+ *
+ * 为什么删：稀疏存储里「缺键」才表示「用户从未改过」——写入默认值会让
+ * 配置文件里塞满默认值，还会把「语言跟随系统」变成「显式 auto」。
+ * 文件保留（写空 values），状态仍是 `ok`，旧 localStorage 不会重新获得
+ * 读取优先权。
+ *
+ * 只广播**确实删除过**的键，避免 38 条无意义消息；订阅方收到 `removed`
+ * 后回落到自己声明的默认值。
+ */
+ipcMain.handle('config:reset-settings', (): ConfigSetResult => {
+  if (SERVICE_ONLY_MODE) return { ok: false, code: 'READ_ONLY' };
+  flushConfigWrites();
+  const keys = Object.keys(CONFIG_KEYS).filter((key) => CONFIG_KEYS[key as ConfigKey].part === 'settings');
+  const present = keys.filter((key) => configStore.has(key));
+  const result = configStore.unset(keys);
   if (result.ok) {
-    // 写入值已过 schema 校验，容器/数组在这里深拷贝一次，避免与 store 内部
-    // 状态共享引用（广播是跨进程结构化克隆，但同进程的 e2e harness 不会克隆）
-    for (const [key, value] of Object.entries(patch)) {
-      broadcastConfigChange(key, structuredClone(value), result.revision);
+    for (const key of present) {
+      broadcastConfigChange({ key, removed: true, revision: result.revision });
     }
   }
   return result;
@@ -1423,6 +1547,13 @@ app.on('before-quit', (event) => {
   // review 25：显式终止特权助手（pkexec 常驻进程）——管道 EOF 自然退出
   // 的兜底之外的双保险，确保应用关闭后不残留 root 特权进程
   killAllPrivilegedHelpers();
+  // 先把 200 ms 合并队列里未落盘的配置写掉（同步实现，能在这里跑完）；
+  // 否则「改完设置立刻关窗」会丢掉最后一次改动
+  try {
+    flushConfigWrites();
+  } catch (error) {
+    console.error('[config] 退出前落盘失败：', error);
+  }
   // flushStorageData 同步把未落盘的 DOM Storage 写盘（void API，无 Promise）
   for (const win of windows) {
     if (!win.isDestroyed()) win.webContents.session.flushStorageData();

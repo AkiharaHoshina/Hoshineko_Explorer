@@ -1,22 +1,21 @@
 import { useState, useEffect, useRef } from 'react';
-import { syncGet } from '../config/bootstrap';
+import { clearRuntimeValue, setRuntimeValue, syncGet } from '../config/bootstrap';
+import { mirrorConfigValue, persistConfig } from '../config/write';
 
 /**
- * 偏好读取 hook：**配置优先、旧 localStorage 兜底**（配置存储 v0 步 4）。
+ * 偏好读取 hook：**配置优先、旧 localStorage 兜底**（配置存储 v0 步 4/5）。
  *
  * 读：首帧初值走 `syncGet()`——主进程配置文件里有这个键就用它；配置文件
  * 不存在（`fresh`）/服务模式（`restricted`）/非 Electron 环境才回落到旧
- * localStorage，那里也没有则用调用方默认值。语义与 `src/config/bootstrap.ts`
- * 完全一致，避免「首帧读配置、挂载后又被 hook 拉回旧值」的两套真相。
+ * localStorage，那里也没有则用调用方默认值。
  *
- * 写：**仍写 localStorage**（步 5 才切到 `config:set`）。也就是说本步之后
- * 旧存储仍是唯一写入目标，只是不再享有读取优先权——配置文件尚未迁移时
- * （生产现状：`config.json` 不存在）行为与改动前完全一致。
+ * 写：v0 步 5 起交给 `persistConfig()`——主进程是唯一写者（`config:set`，
+ * 200 ms 合并），旧 localStorage 只作为**影子副本**继续写（读取不看它）。
+ * 服务模式 / 迁移失败时 `persistConfig` 自动退回只写旧存储。
  *
  * 两个变更通道：
- * - `storage` 事件：其他窗口写 localStorage（步 4 期间仍是主要通道）；
- * - `config:changed`：主进程写入成功后广播（步 5 起的主要通道，
- *   同窗口内的重复实例也能收到，不再依赖跨窗口 storage 事件）。
+ * - `config:changed`：主进程写入成功后广播（主要通道，同窗口重复实例也能同步）；
+ * - `storage` 事件：其他窗口写旧存储（影子副本仍会被读的场景：配置尚未接管）。
  *
  * @param key - 配置键（同时是旧 localStorage 的键名）
  * @param defaultValue - 键未设置时的默认值（须与 `electron/config/schema.ts` 一致）
@@ -34,18 +33,36 @@ export const useLocalStorage = <T>(key: string, defaultValue: T): [T, (value: T 
    */
   const firstRenderRef = useRef(true);
 
+  /** 最新默认值（key 不变但调用方可能换默认值；广播回落时要用最新那份） */
+  const defaultRef = useRef(defaultValue);
+  // eslint-disable-next-line react-hooks/refs -- 渲染期同步 ref，供 IPC 订阅回调读取最新默认值
+  defaultRef.current = defaultValue;
+
+  /** 当前值（用于判断广播来的值是否真的不同，避免无意义 setState） */
+  const valueRef = useRef(value);
+  // eslint-disable-next-line react-hooks/refs -- 渲染期同步 ref，供 IPC 订阅回调比较
+  valueRef.current = value;
+
+  /**
+   * 本次状态变化来自主进程广播：**不要再写回配置**。
+   *
+   * 否则对象/数组值会形成回声环：写 → 广播 → setState（新引用）→ 又写。
+   */
+  const fromRemoteRef = useRef(false);
+
   useEffect(() => {
     if (firstRenderRef.current) {
       firstRenderRef.current = false;
       return;
     }
-    // storing input name
-    localStorage.setItem(key, JSON.stringify(value));
+    if (fromRemoteRef.current) {
+      fromRemoteRef.current = false;
+      return;
+    }
+    persistConfig(key, value);
   }, [key, value]);
 
-  // 多窗口同步：同 session 的其他窗口写入 localStorage 时，
-  // 浏览器会派发 storage 事件（Electron 多窗口共享同一分区）。
-  // 订阅它让仪表板固定项、最近文件、设置等状态跨窗口保持一致。
+  // 多窗口同步（旧存储仍是影子副本；配置未接管时它是唯一数据源）
   useEffect(() => {
     const handler = (e: StorageEvent) => {
       if (e.key !== key || e.newValue === null) return;
@@ -60,15 +77,21 @@ export const useLocalStorage = <T>(key: string, defaultValue: T): [T, (value: T 
   }, [key]);
 
   // 运行期配置变更：主进程写入成功后广播给所有窗口。
-  // 收到时直接覆盖本地状态（写入已过 schema 校验，比本地更可信）；
-  // 随后的持久化 effect 会把它镜像回 localStorage——步 5 起 localStorage
-  // 不再写入，这条镜像自然消失。
   useEffect(() => {
     const subscribe = window.electron?.configOnChanged;
     if (!subscribe) return;
     return subscribe((change) => {
       if (change.key !== key) return;
-      setValue(change.value as T);
+      // 恢复默认：回到自己声明的默认值（而不是把 undefined 当值）
+      const next = (change.removed ? defaultRef.current : change.value) as T;
+      if (change.removed) clearRuntimeValue(key);
+      else setRuntimeValue(key, next);
+      // 影子副本跟随广播（回滚与持久化断言依赖它），但不再写回配置——
+      // 恢复默认若把默认值写回文件，「缺键 = 从未修改」的稀疏契约就失效了
+      mirrorConfigValue(key, next);
+      if (Object.is(next, valueRef.current)) return;
+      fromRemoteRef.current = true;
+      setValue(next);
     });
   }, [key]);
 

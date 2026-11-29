@@ -23,12 +23,10 @@ const path = require('path');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
-    /** 写入 settings.theme（useLocalStorage：对象单层 stringify）并重载 */
+    /** 写入 settings.theme 并重载（配置是权威源） */
     const setTheme = async (cfg) => {
-      await h.js(
-        win,
-        `localStorage.setItem('settings.theme', ${JSON.stringify(JSON.stringify(cfg))}); location.reload(); true`,
-      );
+      h.setConfig({ 'settings.theme': cfg });
+      win.webContents.reload();
       await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 15000 });
     };
 

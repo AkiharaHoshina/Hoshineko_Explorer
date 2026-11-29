@@ -51,6 +51,13 @@ export interface ConfigSnapshot {
   /** 非空表示这份配置由旧存储迁移而来（仅诊断展示，不参与逻辑） */
   migratedFrom?: 'localstorage';
   /**
+   * `settings` 文件是否已存在（= 设置已经迁移过 / 写过）。
+   *
+   * 渲染层用它判断「还要不要再尝试从旧存储补齐设置」：`state` 文件被最近
+   * 访问列表先建出来是正常现象，不能当成设置已迁移。
+   */
+  settingsExists: boolean;
+  /**
    * 服务模式占位标记：`values` 恒为空、不可写。
    * 按 allowlist 下发 picker 需要的最小集合在 v0 步 6 接入，见设计文档 §六。
    */
@@ -59,10 +66,17 @@ export interface ConfigSnapshot {
 
 /** 单键变更广播（`config:changed` 的载荷；主进程是唯一广播者） */
 export interface ConfigChange {
-  /** 被写入的键 */
+  /** 被写入 / 被删除的键 */
   key: string;
-  /** 写入后的值（已通过 schema 校验） */
-  value: unknown;
+  /** 写入后的值（已通过 schema 校验）；`removed: true` 时缺省 */
+  value?: unknown;
+  /**
+   * `true` = 该键已从配置里删除（恢复默认）。
+   *
+   * 订阅方应回到**自己声明的默认值**，而不是把 `undefined` 当值——
+   * 稀疏存储里「键不存在」与「显式设成 null/默认值」是两回事。
+   */
+  removed?: boolean;
   /** 本次写入后的全局修订号（可用于丢弃乱序的旧消息） */
   revision: number;
 }
@@ -139,6 +153,16 @@ export interface ConfigStore {
    * @param expectedRevision - 调用方看到的修订号；不一致返回 `REVISION_CONFLICT`
    */
   set(patch: Record<string, unknown>, expectedRevision?: number): ConfigSetResult;
+  /**
+   * 删除一批键（恢复默认）。
+   *
+   * 删的是「显式设置」这一事实：删除后该键回到 schema 默认值，且配置文件里
+   * 不再保留它——稀疏存储里「缺键」才表示「用户从未改过」。文件本身保留
+   * （写空 values），否则状态退回 `fresh` 会让冻结的旧 localStorage 复活。
+   *
+   * @param keys - 待删除的键（未知键整体拒绝）
+   */
+  unset(keys: string[]): ConfigSetResult;
   /**
    * 从旧存储迁移（只在没有任何配置文件时生效）。
    *
@@ -418,33 +442,21 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
       status: currentStatus(),
       revision: currentRevision(),
       values: Object.freeze(structuredClone(values)),
+      settingsExists: parts.settings.exists,
     };
     if (migratedFrom) result.migratedFrom = migratedFrom;
     return result;
   }
 
   /**
-   * 写入一批键（唯一写入口）。
+   * 把「每个文件的完整 values」落盘（写入口的唯一实现，带跨文件回滚）。
    *
-   * @param patch - 键值对
-   * @param expectedRevision - 调用方看到的修订号
+   * @param targets - 需要改写内容的文件 → 该文件写完后的完整 values
    */
-  function set(patch: Record<string, unknown>, expectedRevision?: number): ConfigSetResult {
-    ensureLoaded();
-    const invalid = validatePatch(patch);
-    if (invalid) return invalid;
-
-    if (expectedRevision !== undefined && expectedRevision !== currentRevision()) {
-      return { ok: false, code: 'REVISION_CONFLICT', current: snapshot() };
-    }
-
-    // 按归属文件分组：一次 patch 可能同时触及两个文件
-    const grouped: Record<ConfigPart, Record<string, unknown>> = { settings: {}, state: {} };
-    for (const [key, value] of Object.entries(patch)) {
-      const part = CONFIG_KEYS[key as ConfigKey].part;
-      grouped[part][key] = value;
-    }
-    const touched = PART_ORDER.filter((part) => Object.keys(grouped[part]).length > 0);
+  function commitParts(
+    targets: Partial<Record<ConfigPart, Record<string, unknown>>>,
+  ): ConfigSetResult {
+    const touched = PART_ORDER.filter((part) => targets[part] !== undefined);
     if (touched.length === 0) return { ok: true, revision: currentRevision() };
 
     ensurePrivateDir(dir);
@@ -456,7 +468,7 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
 
     try {
       for (const part of touched) {
-        const values = { ...parts[part].values, ...grouped[part] };
+        const values = targets[part] as Record<string, unknown>;
         writeJsonAtomic(parts[part].file, encodeEnvelope(values, nextRevision), {
           backups: BACKUP_GENERATIONS,
         });
@@ -491,13 +503,77 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
   }
 
   /**
-   * 从旧存储迁移（只在没有任何配置文件时生效）。
+   * 写入一批键（唯一写入口）。
+   *
+   * @param patch - 键值对
+   * @param expectedRevision - 调用方看到的修订号
+   */
+  function set(patch: Record<string, unknown>, expectedRevision?: number): ConfigSetResult {
+    ensureLoaded();
+    const invalid = validatePatch(patch);
+    if (invalid) return invalid;
+
+    if (expectedRevision !== undefined && expectedRevision !== currentRevision()) {
+      return { ok: false, code: 'REVISION_CONFLICT', current: snapshot() };
+    }
+
+    // 按归属文件分组：一次 patch 可能同时触及两个文件
+    const grouped: Record<ConfigPart, Record<string, unknown>> = { settings: {}, state: {} };
+    for (const [key, value] of Object.entries(patch)) {
+      const part = CONFIG_KEYS[key as ConfigKey].part;
+      grouped[part][key] = value;
+    }
+
+    const targets: Partial<Record<ConfigPart, Record<string, unknown>>> = {};
+    for (const part of PART_ORDER) {
+      if (Object.keys(grouped[part]).length === 0) continue;
+      targets[part] = { ...parts[part].values, ...grouped[part] };
+    }
+    return commitParts(targets);
+  }
+
+  /**
+   * 删除一批键（恢复默认）。
+   *
+   * @param keys - 待删除的键
+   */
+  function unset(keys: string[]): ConfigSetResult {
+    ensureLoaded();
+    for (const key of keys) {
+      if (!isConfigKey(key)) return { ok: false, code: 'INVALID_KEY', key };
+    }
+
+    const targets: Partial<Record<ConfigPart, Record<string, unknown>>> = {};
+    for (const part of PART_ORDER) {
+      const present = keys.filter(
+        (key) => CONFIG_KEYS[key as ConfigKey].part === part && key in parts[part].values,
+      );
+      if (present.length === 0) continue;
+      const values = { ...parts[part].values };
+      for (const key of present) delete values[key];
+      targets[part] = values;
+    }
+
+    // 没有任何键处于「显式设置」状态（fresh / 已经全是默认值）：不建文件、不动 revision
+    if (Object.keys(targets).length === 0) return { ok: true, revision: currentRevision() };
+    return commitParts(targets);
+  }
+
+  /**
+   * 从旧存储迁移。
+   *
+   * 只做「补齐」：`settings` 文件一旦存在就认为设置已经迁移过（返回
+   * `ALREADY_MIGRATED`），否则把旧存储里**配置还没有**的键写进去；
+   * 已存在的键（例如刚写入的 `dashboard.recent`）绝不被旧值覆盖。
+   *
+   * 为什么允许 `state` 文件已存在：应用启动时的正常写入（最近访问列表）
+   * 会先创建 `state.json`，那不代表设置已经迁移过。
    *
    * @param legacy - 旧 localStorage 里实际存在且解析成功的键值对
    */
   function migrate(legacy: Record<string, unknown>): ConfigSetResult {
     ensureLoaded();
-    if (parts.settings.exists || parts.state.exists) {
+    if (parts.settings.exists) {
       return { ok: false, code: 'ALREADY_MIGRATED', current: snapshot() };
     }
 
@@ -507,9 +583,11 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
         rejectedKeys.add(key);
         continue;
       }
+      // 已经在配置里的键（多为本次会话刚写入的状态）保持现状
+      if (key in mergedValues()) continue;
       clean[key] = value;
     }
-    // 旧存储里没有任何可迁移的键：保持 fresh，不写空文件
+    // 旧存储里没有任何可迁移的键：保持现状，不写空文件
     if (Object.keys(clean).length === 0) return { ok: true, revision: currentRevision() };
 
     const result = set(clean);
@@ -559,6 +637,7 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
       return structuredClone(values[key]) as T;
     },
     set,
+    unset,
     migrate,
     diagnostics,
   };

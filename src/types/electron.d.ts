@@ -231,16 +231,20 @@ export interface ConfigSnapshot {
     values: Record<string, unknown>;
     /** 非空表示由旧 localStorage 迁移而来 */
     migratedFrom?: 'localstorage';
+    /** `settings` 文件是否已存在（设置已迁移/写过；`state` 先建不算） */
+    settingsExists?: boolean;
     /** 服务模式占位：不可写、不下发全量键 */
     restricted?: boolean;
 }
 
 /** 单键变更广播（`config:changed` 的载荷，与 electron/configStore.ts 的 ConfigChange 同构） */
 export interface ConfigChange {
-    /** 被写入的键 */
+    /** 被写入 / 被删除的键 */
     key: string;
-    /** 写入后的值（已通过 schema 校验） */
-    value: unknown;
+    /** 写入后的值（已通过 schema 校验）；`removed` 为 true 时缺省 */
+    value?: unknown;
+    /** 该键已被删除（恢复默认）：订阅方应回落到自己声明的默认值 */
+    removed?: boolean;
     /** 本次写入后的全局修订号（可用于丢弃乱序的旧消息） */
     revision: number;
 }
@@ -284,14 +288,18 @@ export interface ConfigDiagnostics {
 }
 
 export interface IElectronAPI {
-    /** 启动时的配置快照（只读；运行期变更订阅在 v0 步 3 接入） */
+    /** 启动时的配置快照（只读；运行期变更订阅见 configOnChanged） */
     configSnapshot?: ConfigSnapshot;
+    /** 建窗时同步迁移旧存储的结果（null/undefined = 没有可迁移的键；诊断用） */
+    configLegacyMigration?: ConfigSetResult | null;
     /** 配置诊断（目录/状态/修订号/坏文件；不含配置值） */
     configDiagnostics: () => Promise<ConfigDiagnostics>;
     /** 首次升级迁移（服务模式返回 READ_ONLY） */
     configMigrate: (legacy: Record<string, unknown>) => Promise<ConfigSetResult>;
     /** 写入一个键值批次（主进程是唯一写者；服务模式返回 READ_ONLY） */
     configSet: (patch: Record<string, unknown>, expectedRevision?: number) => Promise<ConfigSetResult>;
+    /** 恢复默认设置：删除所有设置类配置键（服务模式返回 READ_ONLY） */
+    configResetSettings: () => Promise<ConfigSetResult>;
     /**
      * 订阅运行期配置变更（主进程写入成功后广播到所有窗口）。
      *

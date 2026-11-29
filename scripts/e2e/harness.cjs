@@ -81,6 +81,14 @@ function parseRangeHeader(header, size) {
   return { start, end };
 }
 
+/**
+ * 配置写入助手（`h.setConfig` / `h.unsetConfig` 的实现，setupApp 时装配）。
+ * @type {null | ((patch: Record<string, unknown>) => void)}
+ */
+let setConfigImpl = null;
+/** @type {null | ((keys: string[]) => void)} */
+let unsetConfigImpl = null;
+
 /** 所有测试窗口集合（getWindows 供窗口级广播 handler 使用） */
 const windows = new Set();
 
@@ -218,7 +226,11 @@ async function setupApp() {
   // 同一 userData；缺省仍为临时随机目录（进程级隔离）
   const userData = process.env.HOSHINEKO_E2E_USER_DATA
     ? process.env.HOSHINEKO_E2E_USER_DATA
-    : fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-e2e-'));
+    : (() => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-e2e-'));
+      tempDirs.push(dir);
+      return dir;
+    })();
   app.setPath('userData', userData);
   // 沙箱 portal 配置目录：开发者机可能装有真实的 hoshineko.portal
   // （且无版本文件），启动版本检查会弹「版本不一致」弹窗干扰用例——
@@ -318,7 +330,11 @@ function registerIpc() {
   const configStore = require(path.join(DIST_ELECTRON, 'configStore.js'))
     .createConfigStore({ dir: configDir });
   ipcMain.on('config:snapshot', (event) => {
-    event.returnValue = configStore.snapshot();
+    const snap = configStore.snapshot();
+    // 与 main.ts 同步：把合并队列里未落盘的写并入快照（新窗口首帧用）
+    event.returnValue = Object.keys(pendingConfigPatch).length === 0
+      ? snap
+      : { ...snap, values: Object.freeze({ ...snap.values, ...pendingConfigPatch }) };
   });
   ipcMain.handle('config:diagnostics', () => configStore.diagnostics());
   ipcMain.handle('config:migrate', (_event, legacy) => {
@@ -327,24 +343,97 @@ function registerIpc() {
     }
     return configStore.migrate(legacy);
   });
-  // 写入入口 + 单键广播（与 main.ts 的 config:set / config:changed 同步）
-  ipcMain.handle('config:set', (_event, patch, expectedRevision) => {
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-      return { ok: false, code: 'INVALID_PAYLOAD' };
+  // preload 建窗时的同步迁移（与 main.ts 的 config:migrate-sync 同步）
+  ipcMain.on('config:migrate-sync', (event, legacy) => {
+    if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+      event.returnValue = { ok: false, code: 'INVALID_PAYLOAD' };
+      return;
     }
-    const result = configStore.set(
-      patch,
-      typeof expectedRevision === 'number' ? expectedRevision : undefined,
-    );
+    event.returnValue = configStore.migrate(legacy);
+  });
+  // 恢复默认：删除所有 settings 键（与 main.ts 的 config:reset-settings 同步）
+  const { CONFIG_KEYS } = require(path.join(DIST_ELECTRON, 'config/schema.js'));
+  // 种配置助手：走真实 store 校验与广播（等价于「用户上次会话改过这个键」）
+  setConfigImpl = (patch) => {
+    const result = configStore.set(patch);
+    if (!result.ok) throw new Error(`setConfig 失败：${JSON.stringify(result)}`);
+    broadcastPatch(patch, result.revision);
+  };
+  unsetConfigImpl = (keys) => {
+    const result = configStore.unset(keys);
+    if (!result.ok) throw new Error(`unsetConfig 失败：${JSON.stringify(result)}`);
+    for (const win of getWindows()) {
+      if (win.isDestroyed()) continue;
+      for (const key of keys) {
+        win.webContents.send('config:changed', { key, removed: true, revision: result.revision });
+      }
+    }
+  };
+  ipcMain.handle('config:reset-settings', () => {
+    flushConfigWrites();
+    const keys = Object.keys(CONFIG_KEYS).filter((key) => CONFIG_KEYS[key].part === 'settings');
+    const present = keys.filter((key) => configStore.has(key));
+    const result = configStore.unset(keys);
     if (result.ok) {
       for (const win of getWindows()) {
         if (win.isDestroyed()) continue;
-        for (const [key, value] of Object.entries(patch)) {
-          win.webContents.send('config:changed', { key, value, revision: result.revision });
+        for (const key of present) {
+          win.webContents.send('config:changed', { key, removed: true, revision: result.revision });
         }
       }
     }
     return result;
+  });
+  // 写入入口 + 单键广播（与 main.ts 的 config:set / config:changed 同步）
+  //
+  // 200 ms 合并窗口同样照搬：e2e 124b 断言的正是「同一窗口内多次写入只产生
+  // 一个 revision」，harness 若不合并就测不到真实行为。
+  const CONFIG_WRITE_MERGE_MS = 200;
+  let pendingConfigPatch = {};
+  let pendingConfigResolvers = [];
+  let configFlushTimer = null;
+  const broadcastPatch = (patch, revision) => {
+    for (const win of getWindows()) {
+      if (win.isDestroyed()) continue;
+      for (const [key, value] of Object.entries(patch)) {
+        win.webContents.send('config:changed', { key, value, revision });
+      }
+    }
+  };
+  const flushConfigWrites = () => {
+    if (configFlushTimer) {
+      clearTimeout(configFlushTimer);
+      configFlushTimer = null;
+    }
+    const patch = pendingConfigPatch;
+    const resolvers = pendingConfigResolvers;
+    pendingConfigPatch = {};
+    pendingConfigResolvers = [];
+    if (Object.keys(patch).length === 0) {
+      const idle = { ok: true, revision: configStore.snapshot().revision };
+      for (const resolve of resolvers) resolve(idle);
+      return idle;
+    }
+    const result = configStore.set(patch);
+    if (result.ok) broadcastPatch(patch, result.revision);
+    for (const resolve of resolvers) resolve(result);
+    return result;
+  };
+  ipcMain.handle('config:set', (_event, patch, expectedRevision) => {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      return { ok: false, code: 'INVALID_PAYLOAD' };
+    }
+    if (typeof expectedRevision === 'number') {
+      flushConfigWrites();
+      const result = configStore.set(patch, expectedRevision);
+      if (result.ok) broadcastPatch(patch, result.revision);
+      return result;
+    }
+    Object.assign(pendingConfigPatch, patch);
+    return new Promise((resolve) => {
+      pendingConfigResolvers.push(resolve);
+      if (!configFlushTimer) configFlushTimer = setTimeout(flushConfigWrites, CONFIG_WRITE_MERGE_MS);
+    });
   });
 
   // ── 以下与 main.ts 顶层直接注册的 handler 一一对应 ──
@@ -1417,9 +1506,68 @@ function finish() {
   app.exit(failures > 0 ? 1 : 0);
 }
 
-/** 创建临时目录（测试结束时由系统清理） */
+/**
+ * 本进程创建的临时目录：进程退出时统一清理。
+ *
+ * 为什么必须自己收：每个用例是一个独立进程，`mkdtemp` 不清理的话，跑几轮全量
+ * 就会在 /tmp（tmpfs）里堆出上万个目录——实测一天后 /tmp 用到 80%，e2e 从
+ * 某一套开始全线报 `Unknown system error -122`（EDQUOT 磁盘配额），看起来像
+ * 产品坏了，其实是环境被自己的残留塞满。
+ *
+ * 只清本进程创建的目录；`HOSHINEKO_E2E_USER_DATA` 这类共享目录不在此列。
+ *
+ * @type {string[]}
+ */
+const tempDirs = [];
+
+/**
+ * 启动时清掉 3 小时前留下的残留目录。
+ *
+ * 覆盖「用例自己 `fs.mkdtempSync` 建的沙箱」这一类（无法在退出时逐个跟踪）：
+ * 实测一天跑十几轮全量会堆到上万个目录、/tmp 用到 80%，之后所有用例报
+ * `Unknown system error -122`（EDQUOT）。3 小时的阈值保证不会误删并发运行的
+ * 其他进程的目录（单轮全量约 40 分钟）。
+ */
+(() => {
+  const cutoff = Date.now() - 3 * 60 * 60 * 1000;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(os.tmpdir());
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (!name.startsWith('hoshineko-e2e-') && !name.startsWith('hoshineko-persist-')) continue;
+    const target = path.join(os.tmpdir(), name);
+    try {
+      if (fs.statSync(target).mtimeMs >= cutoff) continue;
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch {
+      /* 忽略：可能是别的进程正在用 */
+    }
+  }
+})();
+
+process.on('exit', () => {
+  for (const dir of tempDirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* 清理失败不影响测试结论 */
+    }
+  }
+});
+
+/**
+ * 创建临时目录（进程退出时自动删除）。
+ *
+ * @param {string} [prefix] - 目录前缀（默认 hoshineko-e2e-）
+ * @returns {string} 目录绝对路径
+ */
 function tempDir(prefix = 'hoshineko-e2e-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
 }
 
 /** 在目录中创建一组测试文件/子目录 */
@@ -1499,6 +1647,19 @@ module.exports = {
   /** 读取卸载/弹出前的释放回调记录（e2e 109：每次调用收到的挂载点数组） */
   getReleasePinCalls: () => releasePinCalls,
   setupApp,
+  /**
+   * 直接写入配置（走 schema 校验 + 广播），用于「模拟上次会话的设置」。
+   * 取代「写 localStorage 再 reload」：配置才是权威源，旧存储只是影子副本。
+   *
+   * @param {Record<string, unknown>} patch - 键值对
+   */
+  setConfig: (patch) => setConfigImpl(patch),
+  /**
+   * 删除配置键（模拟「从未设置过」，恢复默认语义）。
+   *
+   * @param {string[]} keys - 配置键
+   */
+  unsetConfig: (keys) => unsetConfigImpl(keys),
   createTestWindow,
   setPickerSnapshotInjection,
   getWindows,

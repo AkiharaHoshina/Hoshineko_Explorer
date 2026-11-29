@@ -43,10 +43,9 @@ const os = require('os');
     h.assert.ok(!/主页/.test(labels.value), '不得出现中文文案（说明没走配置）');
   });
 
-  // 注：这里不断言「配置缺键 → 旧存储不复活」的 UI 效果——App 的
-  // `useLocalStorage('settings.locale')` 仍读 localStorage 并在挂载后
-  // 覆盖首帧语言（步 4 才切 hook）。首帧语义由 122a 代表：配置有值时必须
-  // 用它，且当时旧存储里没有该键。
+  // 注：App 的 `useLocalStorage('settings.locale')` 自 v0 步 4 起也走同一个
+  // `syncGet`，所以 122a 同时覆盖「首帧」与「挂载后」——两侧读的是同一份配置，
+  // 不会出现「首帧英文、挂载后跳回中文」的两套真相。
 
   h.finish();
 })();

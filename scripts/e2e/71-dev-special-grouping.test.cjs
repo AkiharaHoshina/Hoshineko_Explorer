@@ -141,15 +141,15 @@ const h = require('./harness.cjs');
     }
 
     // 分组关闭：/dev 平铺无组头
-    await h.js(win, `localStorage.setItem('settings.groupingEnabled', 'false'); true`);
+    h.setConfig({ 'settings.groupingEnabled': false });
     win.webContents.reload();
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
     await h.sleep(500);
     const headersOff = await h.js(win, `document.querySelectorAll('.file-group-header').length`);
     h.assert.strictEqual(headersOff.value, 0, '分组关闭时 /dev 不应渲染组头');
 
-    // 回归：普通目录仍走语义分组（先恢复分组开关——storage 跨窗口共享）
-    await h.js(win, `localStorage.setItem('settings.groupingEnabled', 'true'); true`);
+    // 回归：普通目录仍走语义分组（先恢复分组开关——配置跨窗口共享）
+    h.setConfig({ 'settings.groupingEnabled': true });
     const win2 = await h.createTestWindow({ argv: ['electron', '/tmp'] });
     await h.waitFor(win2, `!!document.querySelector('.file-list-item')`);
     const tmpHeaders = await h.js(

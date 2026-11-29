@@ -29,10 +29,7 @@ const h = require('./harness.cjs');
       path: `${dir}/P${i}`,
       isDir: true,
     }));
-    await h.js(
-      win,
-      `localStorage.setItem('sidebar.pinned', JSON.stringify(${JSON.stringify(pins)})); true`,
-    );
+    h.setConfig({ 'sidebar.pinned': pins });
     win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.sidebar-pin-label').length === 25`, {
       timeout: 8000,
@@ -465,7 +462,7 @@ const h = require('./harness.cjs');
 
     // ── 滚轮灵敏度设置 ──
     // 300%：横向 30px 即翻页（阈值 48/3=16）
-    await h.js(win, `localStorage.setItem('settings.sidebarWheelSensitivity', '300'); true`);
+    h.setConfig({ 'settings.sidebarWheelSensitivity': 300 });
     win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.sidebar-pin-label').length === 25`, { timeout: 8000 });
     await h.sleep(600);
@@ -484,7 +481,7 @@ const h = require('./harness.cjs');
     );
 
     // 50%：同样的 30px 不翻页（阈值 96）
-    await h.js(win, `localStorage.setItem('settings.sidebarWheelSensitivity', '50'); true`);
+    h.setConfig({ 'settings.sidebarWheelSensitivity': 50 });
     win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.sidebar-pin-label').length === 25`, { timeout: 8000 });
     await h.sleep(600);
@@ -518,7 +515,7 @@ const h = require('./harness.cjs');
     h.assert.strictEqual(idxLowMouse.value, 0, '灵敏度 50% 时一格滚轮不应翻页（需两格）');
 
     // 300%：一格即翻页（阈值 33）
-    await h.js(win, `localStorage.setItem('settings.sidebarWheelSensitivity', '300'); true`);
+    h.setConfig({ 'settings.sidebarWheelSensitivity': 300 });
     win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.sidebar-pin-label').length === 25`, { timeout: 8000 });
     await h.sleep(600);
@@ -568,7 +565,7 @@ const h = require('./harness.cjs');
     await h.sleep(300);
 
     // 清理：清掉固定项与灵敏度，避免污染后续用例
-    await h.js(win, `localStorage.removeItem('sidebar.pinned'); localStorage.removeItem('settings.sidebarWheelSensitivity'); true`);
+    h.unsetConfig(['sidebar.pinned', 'settings.sidebarWheelSensitivity']);
   });
 
   h.finish();

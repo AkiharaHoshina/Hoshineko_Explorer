@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from "react";
 import { showToast } from "./utils/toast";
-import { t, setLocale, getLocale, type Locale } from "./i18n";
+import { t, setLocale, type Locale } from "./i18n";
 import { initDragIcons } from "./utils/dragIconRenderer";
 import "./index.css";
 import { ToastContainer } from "react-toastify";
@@ -45,6 +45,8 @@ import { ExplorerTab } from "./components/ExplorerTab";
 import { OpenWithDialog } from "./components/OpenWithDialog";
 import { PropertiesDialog } from "./components/PropertiesDialog";
 import { useLocalStorage } from "./hooks/useLocalStorage";
+import { resetSettingsToDefaults } from "./config/write";
+import { hasStoredValue } from "./config/bootstrap";
 import { useUiZoom } from "./hooks/useUiZoom";
 import { zoomIconSize } from "./utils/iconZoom";
 import { parseSearchPath, SEARCH_DEFAULT_LIMIT, SEARCH_DEFAULT_TIMEOUT } from "./utils/searchPath";
@@ -612,7 +614,9 @@ function AppContent() {
    * 清空全部固定项的选择）。
    */
   const hasStoredDashboardPins = useRef<boolean>(
-    localStorage.getItem("dashboard.pinned") !== null,
+    // 必须问「配置或旧存储」：只查 localStorage 会在配置已接管后误判
+    //（配置里有固定项、旧存储被清空 → 用默认 Home/Downloads/Documents 覆盖）
+    hasStoredValue("dashboard.pinned"),
   );
 
   /**
@@ -987,9 +991,15 @@ function AppContent() {
     "settings.searchTimeout",
     String(SEARCH_DEFAULT_TIMEOUT),
   );
+  /**
+   * 界面语言；默认值必须是 schema 里的 `'auto'`（跟随系统），**不能**用
+   * `getLocale()`：后者返回的是当前解析结果（例如 `en-US`），恢复默认时
+   * hook 会回落到这个"默认值"，把「跟随系统」变成显式 `en-US`（e2e 44 抓到的）。
+   * 首帧语言由 i18n 自己经 `detectLocale()` 决定，与本 hook 的默认值无关。
+   */
   const [locale, setLocaleState] = useLocalStorage<Locale>(
     "settings.locale",
-    getLocale(),
+    "auto",
   );
 
   /**
@@ -1801,77 +1811,17 @@ function AppContent() {
    * 各 setter 写 localStorage 触发跨窗口 storage 同步，快照上报
    * effect 随状态变化自动落盘（选择器/保存器同步跟随）。
    */
+  /**
+   * 恢复默认设置（v0 步 5 起由主进程执行）：
+   * 删除所有 `part: 'settings'` 的配置键 → 主进程逐键广播 `removed` →
+   * 各 hook 回落自己声明的默认值（数据键 `sidebar.*` / `dashboard.*` 不动）。
+   *
+   * 以前这里是 34 条手写 setter（还漏了 4 个键）；改成 schema 驱动后
+   * 新增设置项自动纳入，也不会再出现「写了新设置忘了加恢复默认」。
+   */
   const handleRestoreDefaults = useCallback(() => {
-    handleLocaleChange("auto");
-    setShowHiddenFiles(true);
-    setDragFileAction("ask");
-    setPrideAccent(null);
-    setViewMode("list");
-    setIconSize(48);
-    setUiScale(100);
-    setFilledIcons(false);
-    setBackButtons(DEFAULT_BACK_BUTTONS);
-    setBackHistoryLimit(DEFAULT_BACK_HISTORY_LIMIT);
-    setThemeConfig(null);
-    setDarkMode(null);
-    setTitleBarMode(null);
-    setShowFullPathTitle(false);
-    setMarqueeEnabled(false);
-    setSearchGroupByDir(true);
-    setSearchLimit(String(SEARCH_DEFAULT_LIMIT));
-    setSearchTimeout(String(SEARCH_DEFAULT_TIMEOUT));
-    setShowHomeStorageUsage(false);
-    setFilePreviewEnabled(false);
-    setCalculateDirSize(true);
-    setSortControlsCollapsed(false);
-    setSortControlsAutoCollapse(false);
-    setPreviewCollapsed(false);
-    setSparklineWindowSeconds(60);
-    setAlertTempC(85);
-    setAlertDiskPct(90);
-    setObjectClassOrder([]);
-    setSearchRecentCount(5);
-    setNewTabPath("/");
-    setShowDashboard(true);
-    setShowObjects(true);
-    setShowTerminalPlace(true);
-    setSidebarWheelSensitivity(100);
-  }, [
-    handleLocaleChange,
-    setShowHiddenFiles,
-    setDragFileAction,
-    setPrideAccent,
-    setViewMode,
-    setIconSize,
-    setUiScale,
-    setFilledIcons,
-    setBackButtons,
-    setBackHistoryLimit,
-    setThemeConfig,
-    setDarkMode,
-    setTitleBarMode,
-    setShowFullPathTitle,
-    setMarqueeEnabled,
-    setSearchGroupByDir,
-    setSearchLimit,
-    setSearchTimeout,
-    setShowHomeStorageUsage,
-    setFilePreviewEnabled,
-    setCalculateDirSize,
-    setSortControlsCollapsed,
-    setSortControlsAutoCollapse,
-    setPreviewCollapsed,
-    setSparklineWindowSeconds,
-    setAlertTempC,
-    setAlertDiskPct,
-    setObjectClassOrder,
-    setSearchRecentCount,
-    setNewTabPath,
-    setShowDashboard,
-    setShowObjects,
-    setShowTerminalPlace,
-    setSidebarWheelSensitivity,
-  ]);
+    void resetSettingsToDefaults();
+  }, []);
 
   const hasInitialized = useRef(false);
 

@@ -14,7 +14,51 @@ interface ObjectWriteEventPayload {
 }
 
 /**
- * 启动配置快照：在 preload 顶层**同步**取一次。
+ * 从本窗口的 localStorage 收集旧配置键（迁移源）。
+ *
+ * 只在 preload 里做：**必须在取快照之前**，否则快照里会缺刚迁移的键。
+ * 不维护键清单——主进程的 `migrate` 按 schema 过滤未知键与非法值。
+ *
+ * @returns 键值对；读取失败（禁用存储等）返回空表
+ */
+function collectLegacyConfig(): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (!key.startsWith('settings.') && !key.startsWith('sidebar.') && !key.startsWith('dashboard.')) continue;
+      const raw = localStorage.getItem(key);
+      if (raw === null) continue;
+      try {
+        out[key] = JSON.parse(raw);
+      } catch {
+        // 历史脏数据（裸字符串等）：跳过，主进程也会按 schema 拒绝
+      }
+    }
+  } catch (error) {
+    console.error('[config] 读取旧存储失败：', error);
+  }
+  return out;
+}
+
+/**
+ * 把旧存储**同步**交给主进程补齐（settings 文件已存在时主进程直接返回
+ * `ALREADY_MIGRATED`，代价很小）。旧存储为空则完全跳过这次 IPC。
+ */
+const legacyMigrationResult = (() => {
+  try {
+    const legacy = collectLegacyConfig();
+    if (Object.keys(legacy).length === 0) return null;
+    return ipcRenderer.sendSync('config:migrate-sync', legacy) as ConfigSetResult | null;
+  } catch (error) {
+    console.error('[config] 同步迁移失败：', error);
+    return null;
+  }
+})();
+
+/**
+ * 启动配置快照：在 preload 顶层**同步**取一次（迁移之后，保证含刚补齐的键）。
  *
  * 必须在页面脚本之前拿到——`settings.uiScale` 要在 React 首帧前 `setUiZoom`
  * （异步会让 AutoSizer 初始测量为 0、文件列表不出行），`settings.locale` 要在
@@ -57,6 +101,11 @@ ipcRenderer.on('config:changed', (_event, change: ConfigChange) => {
 contextBridge.exposeInMainWorld('electron', {
   /** 启动时的配置快照（只读；运行期变更订阅见 configOnChanged，v0 步 4） */
   configSnapshot,
+  /**
+   * 本窗口建窗时同步迁移旧存储的结果（null = 旧存储里没有可迁移的键）。
+   * 仅供诊断/测试断言；正常逻辑不依赖它。
+   */
+  configLegacyMigration: legacyMigrationResult,
   /** 配置诊断：目录/状态/修订号/坏文件清单（不含配置值） */
   configDiagnostics: () => ipcRenderer.invoke('config:diagnostics') as Promise<ConfigDiagnostics>,
   /** 首次升级迁移：把旧 localStorage 里实际存在的键交给主进程落盘（服务模式返回 READ_ONLY） */
@@ -70,6 +119,13 @@ contextBridge.exposeInMainWorld('electron', {
    */
   configSet: (patch: Record<string, unknown>, expectedRevision?: number) =>
     ipcRenderer.invoke('config:set', patch, expectedRevision) as Promise<ConfigSetResult>,
+  /**
+   * 恢复默认设置：删除所有设置类配置键（主进程侧按 schema 的 `part` 判定）。
+   *
+   * 服务模式返回 READ_ONLY。成功后主进程会为每个被删除的键广播
+   * `config:changed { removed: true }`，订阅方各自回落到默认值。
+   */
+  configResetSettings: () => ipcRenderer.invoke('config:reset-settings') as Promise<ConfigSetResult>,
   /**
    * 订阅运行期配置变更（主进程写入成功后向所有窗口广播）。
    *

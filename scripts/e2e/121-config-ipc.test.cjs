@@ -56,8 +56,11 @@ const os = require('os');
     const diagnostic = result.value;
     h.assert.strictEqual(diagnostic.dir, configDir);
     h.assert.strictEqual(diagnostic.status, 'ok');
-    h.assert.strictEqual(diagnostic.revision, 1);
-    h.assert.deepStrictEqual(diagnostic.keys, { settings: 2, state: 0 });
+    // 窗口启动后应用会写数据键（最近访问/固定项），revision 会增长——
+    // 不锁死具体数字，只断言「已经写过」与设置键计数。
+    h.assert.ok(diagnostic.revision >= 1, `revision 应 ≥ 1，实际 ${diagnostic.revision}`);
+    h.assert.strictEqual(diagnostic.keys.settings, 2);
+    h.assert.ok(diagnostic.keys.state >= 1, `应含运行时写入的数据键，实际 ${diagnostic.keys.state}`);
     h.assert.deepStrictEqual(diagnostic.rejectedKeys, []);
     h.assert.deepStrictEqual(diagnostic.badFiles, []);
   });
@@ -79,12 +82,17 @@ const os = require('os');
     );
   });
 
-  await h.run('121d 第二个窗口拿到同一修订号（进程内共享 store）', async () => {
+  await h.run('121d 第二个窗口拿到同一份配置（进程内共享 store）', async () => {
     const win = await h.createTestWindow();
     const snap = await h.js(win, 'window.electron.configSnapshot ?? null');
     h.assert.ok(snap.ok, `读取快照失败：${snap.error ?? ''}`);
-    h.assert.strictEqual(snap.value.revision, 1);
+    // 运行期写入会让 revision 增长：比对「同一时刻」的诊断读数而不是固定值
+    const diag = await h.js(win, 'window.electron.configDiagnostics()');
+    h.assert.ok(diag.ok, `诊断失败：${diag.error ?? ''}`);
+    h.assert.strictEqual(snap.value.revision, diag.value.revision, '两个窗口共享同一修订号');
     h.assert.strictEqual(snap.value.values['settings.iconSize'], 64);
+    h.assert.strictEqual(snap.value.values['settings.locale'], 'zh-CN');
+    h.assert.strictEqual(snap.value.settingsExists, true, '快照应标明设置文件已存在');
   });
 
   h.finish();

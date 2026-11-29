@@ -42,6 +42,13 @@ const h = require('./harness.cjs');
       set('settings.showDashboard', false);
       set('settings.showObjects', false);
       set('settings.showTerminalPlace', false);
+      // 排序/分组与预览宽度：恢复默认也应重置（曾漏项，见现状文档 §2.4）
+      set('settings.sortBy', 'size');
+      set('settings.sortOrder', 'desc');
+      set('settings.groupingEnabled', false);
+      set('settings.previewWidth', 50);
+      // 数据键（state）：恢复默认**不得**清空
+      set('dashboard.recent', [{ path: '/tmp/keep-me', name: 'keep-me', isDirectory: true }]);
       return true;
     })(); true`);
     win.webContents.reload();
@@ -145,26 +152,35 @@ const h = require('./harness.cjs');
       })()`,
       true,
     );
-    const ls = await h.js(win, `JSON.stringify({
-      hidden: localStorage.getItem('settings.showHiddenFiles'),
-      view: localStorage.getItem('settings.viewMode'),
-      icon: localStorage.getItem('settings.iconSize'),
-      filled: localStorage.getItem('settings.filledIcons'),
-      dark: localStorage.getItem('settings.darkMode'),
-      titleBar: localStorage.getItem('settings.titleBar'),
-      fullPath: localStorage.getItem('settings.showFullPathTitle'),
-      marquee: localStorage.getItem('settings.marqueeEnabled'),
-      searchGroup: localStorage.getItem('settings.searchGroupByDir'),
-      homeUsage: localStorage.getItem('settings.showHomeStorageUsage'),
-      preview: localStorage.getItem('settings.filePreview'),
-      dirSize: localStorage.getItem('settings.calculateDirSize'),
-      uiScale: localStorage.getItem('settings.uiScale'),
-      locale: localStorage.getItem('settings.locale'),
-      newTab: localStorage.getItem('settings.newTabPath'),
-      showDashboard: localStorage.getItem('settings.showDashboard'),
-      showObjects: localStorage.getItem('settings.showObjects'),
-      showTerminalPlace: localStorage.getItem('settings.showTerminalPlace'),
-    })`);
+    // 恢复默认由主进程执行并逐键广播，各 hook 收到后才写影子副本——必须等
+    // **最终态**，不能点完就读（v0 步 5 起写入是异步的）。
+    const snapshotExpr = `(() => {
+      const g = (k) => localStorage.getItem(k);
+      return {
+        hidden: g('settings.showHiddenFiles'),
+        view: g('settings.viewMode'),
+        icon: g('settings.iconSize'),
+        filled: g('settings.filledIcons'),
+        dark: g('settings.darkMode'),
+        titleBar: g('settings.titleBar'),
+        fullPath: g('settings.showFullPathTitle'),
+        marquee: g('settings.marqueeEnabled'),
+        searchGroup: g('settings.searchGroupByDir'),
+        homeUsage: g('settings.showHomeStorageUsage'),
+        preview: g('settings.filePreview'),
+        dirSize: g('settings.calculateDirSize'),
+        uiScale: g('settings.uiScale'),
+        locale: g('settings.locale'),
+        newTab: g('settings.newTabPath'),
+        showDashboard: g('settings.showDashboard'),
+        showObjects: g('settings.showObjects'),
+        showTerminalPlace: g('settings.showTerminalPlace'),
+        sortBy: g('settings.sortBy'),
+        sortOrder: g('settings.sortOrder'),
+        grouping: g('settings.groupingEnabled'),
+        previewWidth: g('settings.previewWidth'),
+      };
+    })()`;
     const expected = {
       hidden: 'true',
       view: '"list"',
@@ -184,8 +200,27 @@ const h = require('./harness.cjs');
       showDashboard: 'true',
       showObjects: 'true',
       showTerminalPlace: 'true',
+      sortBy: '"name"',
+      sortOrder: '"asc"',
+      grouping: 'true',
+      previewWidth: '35',
     };
+    await h.waitFor(
+      win,
+      `(() => {
+        const s = ${snapshotExpr};
+        return Object.entries(${JSON.stringify(expected)}).every(([k, v]) => s[k] === v);
+      })()`,
+      { timeout: 10000 },
+    );
+    const ls = await h.js(win, `JSON.stringify(${snapshotExpr})`);
     h.assert.deepStrictEqual(JSON.parse(ls.value), expected, `恢复后设置应为默认值：${ls.value}`);
+    // 数据键不属于设置：最近访问列表不得被清空（运行期还会追加条目，只断言保留）
+    const recent = await h.js(win, `localStorage.getItem('dashboard.recent')`);
+    h.assert.ok(
+      JSON.parse(recent.value).some((x) => x.path === '/tmp/keep-me'),
+      `恢复默认不得清空最近访问：${recent.value}`,
+    );
 
     // ── 选择器语言同步（pickerSettings.locale 注入 + 广播）──
     await h.js(win, `window.electron.setPickerSettings({ searchGroupByDir: true, showFullPathTitle: false, locale: 'en-US' })`);

@@ -27,13 +27,10 @@ const path = require('path');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
-    /** 设置值并重载（设置经 useLocalStorage 持久化） */
+    /** 设置值并重载（v0 步 5 起配置是权威源，直接写配置再重载） */
     const setAction = async (value) => {
-      await h.js(
-        win,
-        // useLocalStorage 以 JSON 存储：字符串值需再 stringify 一层（双层）
-        `localStorage.setItem('settings.dragFileAction', ${JSON.stringify(JSON.stringify(value))}); location.reload(); true`,
-      );
+      h.setConfig({ 'settings.dragFileAction': value });
+      win.webContents.reload();
       await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 8000 });
       await h.sleep(400);
     };

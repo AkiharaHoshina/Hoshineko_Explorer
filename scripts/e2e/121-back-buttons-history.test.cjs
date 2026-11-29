@@ -218,8 +218,10 @@ const path = require('path');
       fs.writeFileSync(path.join(cur, `${name}.txt`), name);
       chain.push(cur);
     }
-    // 设置值经 useLocalStorage 在启动时读取——写入后重载生效
-    await h.js(win, `localStorage.setItem('settings.backHistoryLimit', '5'); location.reload(); true`);
+    // 设置值在启动时读取——写配置后重载生效（v0 步 5 起配置是权威源，
+    // 直接写 localStorage 在配置已存在时不会被读到）
+    h.setConfig({ 'settings.backHistoryLimit': 5 });
+    win.webContents.reload();
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 15000 });
     await h.sleep(500);
     await nav(chain[0], 'a');
