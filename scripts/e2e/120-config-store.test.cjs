@@ -370,8 +370,69 @@ test('TC-23 unset 删除最后一个键后仍可再次写入（文件存在）',
   assert.strictEqual(reloaded.get('settings.iconSize'), 96);
 });
 
-// ── 运行 ────────────────────────────────────────────────────────────────────
+test('TC-24 reloadIfChanged 跟随外部写入：变化返回 true，再调返回 false', () => {
+  const dir = tempDir();
+  const store = createConfigStore({ dir });
+  store.set({ 'settings.iconSize': 64 });
+  assert.strictEqual(store.reloadIfChanged(), false, '内容未变时应返回 false');
 
+  // 同一目录的另一个实例 = 正在写配置的 GUI
+  const gui = createConfigStore({ dir });
+  gui.set({ 'settings.iconSize': 96, 'settings.locale': 'zh-CN' });
+
+  assert.strictEqual(store.reloadIfChanged(), true);
+  assert.strictEqual(store.get('settings.iconSize'), 96);
+  assert.strictEqual(store.get('settings.locale'), 'zh-CN');
+  assert.strictEqual(store.reloadIfChanged(), false, '重载后再次调用应无变化');
+});
+
+test('TC-25 reloadIfChanged 主文件被删 → fresh，不从 .bak 复活、不回写', () => {
+  const dir = tempDir();
+  const store = createConfigStore({ dir });
+  store.set({ 'settings.iconSize': 64 });
+  store.set({ 'settings.sortBy': 'size' }); // 产生 .bak
+  fs.rmSync(path.join(dir, 'config.json'));
+
+  assert.strictEqual(store.reloadIfChanged(), true);
+  assert.strictEqual(store.snapshot().status, 'fresh');
+  assert.strictEqual(store.has('settings.iconSize'), false, '.bak 不得复活已删除的配置');
+  assert.strictEqual(
+    fs.existsSync(path.join(dir, 'config.json')),
+    false,
+    '只读观察者不得回写主文件',
+  );
+});
+
+test('TC-26 reloadIfChanged 读到损坏文件 → 保持现状（不隔离、不回落 .bak）', () => {
+  const dir = tempDir();
+  const store = createConfigStore({ dir });
+  store.set({ 'settings.iconSize': 64 });
+  store.set({ 'settings.sortBy': 'size' });
+
+  fs.writeFileSync(path.join(dir, 'config.json'), '{"schema":1,');
+
+  assert.strictEqual(store.reloadIfChanged(), false, '解析失败按「未知」处理');
+  assert.strictEqual(store.get('settings.iconSize'), 64, '内存态应保持原值');
+  assert.strictEqual(filesContaining(dir, '.bad-').length, 0, '重载不得隔离坏文件');
+});
+
+test('TC-27 reloadIfChanged 同时跟随 state.json（固定项/最近访问）', () => {
+  const dir = tempDir();
+  const store = createConfigStore({ dir });
+  store.set({ 'settings.iconSize': 64 });
+
+  const pins = [{ name: 'A', path: '/tmp/a', isDir: true }];
+  createConfigStore({ dir }).set({ 'sidebar.pinned': pins });
+  assert.strictEqual(store.reloadIfChanged(), true);
+  assert.deepStrictEqual(store.get('sidebar.pinned'), pins);
+
+  // unset 后（恢复默认不会动 state，但用户删除固定项会）也要跟随
+  createConfigStore({ dir }).unset(['sidebar.pinned']);
+  assert.strictEqual(store.reloadIfChanged(), true);
+  assert.strictEqual(store.has('sidebar.pinned'), false);
+});
+
+// ── 运行 ────────────────────────────────────────────────────────────────────
 let failed = 0;
 for (const [name, fn] of cases) {
   try {

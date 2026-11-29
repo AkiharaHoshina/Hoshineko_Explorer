@@ -169,6 +169,19 @@ export interface ConfigStore {
    * @param legacy - 旧 localStorage 里**实际存在且解析成功**的键值对
    */
   migrate(legacy: Record<string, unknown>): ConfigSetResult;
+  /**
+   * 从磁盘重新加载（仅当内容确实变化时替换内存态）。
+   *
+   * 服务模式（`--portal` / `--filemanager1`）是**只读观察者**：GUI 写入后
+   * 它必须跟上，但绝不能写盘。因此这个方法与启动加载 `loadPart` 故意不同：
+   * - 不修复（主文件缺失时不从 `.bak` 反推并回写，否则可能用旧配置覆盖
+   *   GUI 刚写的新配置）；
+   * - 不隔离坏文件、不改诊断计数；
+   * - 解析失败时**保持现状**（瞬时坏读不能把内存态打回默认值）。
+   *
+   * @returns `true` 表示内存态确实发生了更新
+   */
+  reloadIfChanged(): boolean;
   /** 诊断信息 */
   diagnostics(): ConfigDiagnostics;
 }
@@ -595,6 +608,48 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
     return result;
   }
 
+  /**
+   * 从磁盘重载（服务模式只读观察者用）。
+   *
+   * 与 `loadPart` 的差别见接口注释：这里**绝不写盘**，且任何「读不到 / 解析
+   * 失败」都按「保持现状」处理——GUI 用 tmp + rename 原子写，读者不会看到
+   * 半截文件；真出现解析失败说明文件被外部改坏，交给下次启动的加载阶梯处理，
+   * 不能因此把常驻进程的内存态打回默认值。
+   *
+   * 只比较主文件，不回落 `.bak`：主文件被删（用户手动回滚）就应当回到
+   * `fresh`，从备份复活会把已删除的配置重新带回内存。
+   */
+  function reloadIfChanged(): boolean {
+    ensureLoaded();
+    let changed = false;
+    for (const partName of PART_ORDER) {
+      const part = parts[partName];
+      const read = readJsonFile(part.file);
+      if (!read.ok) {
+        // 仅「确实不存在」接受 fresh；IO 错误 / 解析失败保持现状
+        if (read.reason === 'missing' && part.exists) {
+          part.exists = false;
+          part.values = {};
+          part.revision = 0;
+          changed = true;
+        }
+        continue;
+      }
+      const envelope = decodeEnvelope(read.value);
+      if (!envelope.ok) continue;
+      const values = sanitize(envelope.values);
+      const same = part.exists
+        && part.revision === envelope.revision
+        && JSON.stringify(canonicalize(part.values)) === JSON.stringify(canonicalize(values));
+      if (same) continue;
+      part.exists = true;
+      part.values = values;
+      part.revision = envelope.revision;
+      changed = true;
+    }
+    return changed;
+  }
+
   /** 诊断信息 */
   function diagnostics(): ConfigDiagnostics {
     ensureLoaded();
@@ -639,6 +694,7 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
     set,
     unset,
     migrate,
+    reloadIfChanged,
     diagnostics,
   };
 }

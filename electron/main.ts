@@ -14,6 +14,7 @@ import { registerWindowHandlers } from './handlers/window';
 import { registerThemeHandlers, startColorSchemeWatcher, stopColorSchemeWatcher } from './handlers/theme';
 import { registerPickerHandlers, type PickerConfig, type PinnedDirEntry, type PickerViewPrefs, type PickerThemeSnapshot, type PickerSettings } from './handlers/picker';
 import { createConfigStore, type ConfigChange, type ConfigSetResult } from './configStore';
+import { startConfigWatch, type ConfigWatcherHandle } from './config/watcher';
 import { CONFIG_KEYS, type ConfigKey } from './config/schema';
 import { registerServiceBackends } from './backends';
 import { PORTAL_INTERNAL_BUS_NAME } from './portalNames';
@@ -783,6 +784,40 @@ const CONFIG_DIR = path.join(
 /** 主进程侧配置存储（懒加载：首次访问才读盘，只读不会创建目录） */
 const configStore = createConfigStore({ dir: CONFIG_DIR });
 
+// ── 服务模式的配置监听（v0 步 6a）──────────────────────────────────────────
+// 服务模式（--portal / --filemanager1）是只读观察者：GUI 写配置后它必须跟上，
+// 但它绝不能写盘（不能修复、不能回写备份）。`configStore.reloadIfChanged()`
+// 就是为此设计的只读重载；监听实现（目录/父目录双监听、原子写合并）在
+// `electron/config/watcher.ts`。本步只维护内存态，消费方（picker allowlist
+// 下发）在 6b/6c 接入。
+
+/** 配置目录监听句柄（服务模式；GUI 模式为 null） */
+let configWatcher: ConfigWatcherHandle | null = null;
+
+/** 启动服务模式配置监听（幂等） */
+function startConfigWatcher(): void {
+  if (configWatcher) return;
+  configWatcher = startConfigWatch({
+    dir: CONFIG_DIR,
+    onChange: () => {
+      try {
+        const changed = configStore.reloadIfChanged();
+        if (changed && DEBUG_LOG) {
+          console.log('[config] 服务模式检测到配置变化，已重载内存态');
+        }
+      } catch (error) {
+        console.error('[config] 服务模式重载配置失败：', error);
+      }
+    },
+  });
+}
+
+/** 停止配置监听（退出用；常驻进程生命周期与快照监听一致） */
+function stopConfigWatcher(): void {
+  configWatcher?.stop();
+  configWatcher = null;
+}
+
 /**
  * 启动快照（**同步** IPC）：preload 顶层调用一次，结果挂到
  * `window.electron.configSnapshot`，供步 3 的 `syncGet()` 使用。
@@ -1252,6 +1287,9 @@ const handleBackendsResult = ({ portal, fileManager1 }: { portal: boolean; fileM
     // 实时继承：监听 GUI userData 下的快照文件变化，广播到
     // 打开中的选择器/保存器窗口（见 startSnapshotWatcher 注释）
     startSnapshotWatcher();
+    // 配置存储 v0 步 6a：GUI 写 config.json / state.json 后重载内存态
+    //（服务模式只读观察者，绝不写盘；消费方在 6b/6c 接入）
+    startConfigWatcher();
   } else {
     // GUI 模式：后端名被占用（旧版常驻/僵尸占名）时启动冲突探测，
     // 渲染进程经 system:get-backend-conflicts 取报告提示用户
@@ -1544,6 +1582,8 @@ app.on('before-quit', (event) => {
   stopColorSchemeWatcher();
   // 清理快照文件实时监听（服务模式）
   stopSnapshotWatcher();
+  // 清理配置目录监听（服务模式，v0 步 6a）
+  stopConfigWatcher();
   // review 25：显式终止特权助手（pkexec 常驻进程）——管道 EOF 自然退出
   // 的兜底之外的双保险，确保应用关闭后不残留 root 特权进程
   killAllPrivilegedHelpers();
