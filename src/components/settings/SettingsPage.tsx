@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Icon } from '../Icon';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
 import { t } from '../../i18n';
-import { ContextMenu } from '../ContextMenu';
-import type { ContextMenuItem } from '../ContextMenu';
+import { ContextMenu } from '@akiharahoshina/hoshineko-explorer-ui/context-menu';
+import type { ContextMenuItem } from '@akiharahoshina/hoshineko-explorer-ui/context-menu';
 import {
   findSettingsCategory,
   isSettingsPath,

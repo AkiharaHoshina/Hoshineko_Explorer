@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { OutlinedSelect, SelectOption, OutlinedTextField, List, ListItem } from './md';
-import { Icon } from './Icon';
-import { IconButton } from './IconButton';
-import { Button } from './Button';
-import { Dialog } from './Dialog';
-import { MarqueeText } from './MarqueeText';
+import { OutlinedSelect, SelectOption, OutlinedTextField, List, ListItem } from '@akiharahoshina/hoshineko-explorer-ui/md';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { IconButton } from '@akiharahoshina/hoshineko-explorer-ui/icon-button';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
+import { Dialog } from '@akiharahoshina/hoshineko-explorer-ui/dialog';
+import { MarqueeText } from '@akiharahoshina/hoshineko-explorer-ui/marquee-text';
 import { showToast } from '../utils/toast';
 import { t } from '../i18n';
 import { registerKeyboardZone } from '../utils/focusZones';

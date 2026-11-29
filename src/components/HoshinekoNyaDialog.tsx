@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { Dialog } from './Dialog';
-import { Button } from './Button';
+import { Dialog } from '@akiharahoshina/hoshineko-explorer-ui/dialog';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
 import { t } from '../i18n';
 import hoshinekoPng from '../assets/HoshinekoAkihara.png';
 import prideSvg from '../assets/Transgender_Pride_flag.svg';

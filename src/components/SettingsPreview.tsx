@@ -1,6 +1,6 @@
 import React from 'react';
-import { Icon } from './Icon';
-import { MarqueeText } from './MarqueeText';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { MarqueeText } from '@akiharahoshina/hoshineko-explorer-ui/marquee-text';
 import type { IFile } from '../types/files';
 import { getFileIconFromMime, formatSize, listSpacing, tGroup } from './FileList/utils';
 import { getSemanticGroup, GROUP_ORDER } from '../utils/fileUtils';

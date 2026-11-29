@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { Icon } from './Icon';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
 import { t } from '../i18n';
 import { showToast } from '../utils/toast';
 import { useDrag } from '../contexts/DragContext';

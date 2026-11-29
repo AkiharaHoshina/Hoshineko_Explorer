@@ -1,4 +1,17 @@
-:root {
+/*
+ * 主题变量（ui 包产物之一）。
+ *
+ * 为什么选择器是 `:root, :host` 而不是只用 `:root`：
+ * 插件 UI 在 Shadow DOM 里渲染（`shadow.adoptedStyleSheets = [themeSheet, …]`），
+ * 而 `:root` 只匹配文档根元素——在 shadow 树里**不匹配任何元素**，整份主题
+ * 会静默失效（组件 CSS 又对 `--md-sys-color-*` 零 fallback，结果是透明/黑块）。
+ * `:host` 是 shadow 宿主的匹配器，两者并列后同一份文件既能给宿主文档用，
+ * 也能塞进 shadow root。
+ *
+ * 默认值（深色）；浅色在下方 `@media (prefers-color-scheme: light)` 覆盖。
+ * 宿主的 `ThemeService` 会在 document.head 注入 `#app-theme` 覆盖这些值。
+ */
+:root, :host {
   /* Fallback Material 3 Dark Theme */
   --md-sys-color-primary: #D0BCFF;
   --md-sys-color-on-primary: #381E72;
@@ -42,7 +55,7 @@
  * 一一对应（随 prefers-color-scheme 即时切换）。
  */
 @media (prefers-color-scheme: light) {
-  :root {
+  :root, :host {
     --md-sys-color-primary: #6750A4;
     --md-sys-color-on-primary: #FFFFFF;
     --md-sys-color-primary-container: #EADDFF;
@@ -78,4 +91,13 @@
     --md-sys-color-surface-container-high: #ECE6F0;
     --md-sys-color-surface-container-highest: #E6E0E9;
   }
+}
+
+/* 应用级派生色：Places / 标签条 / 文件区共用，主题切换时一起重解。
+   原定义在 src/index.css，v4.0.1000 随主题移入 ui 包（单源）；
+   Sidebar / TabBar 等宿主组件与插件 UI 都读这三项。 */
+:root, :host {
+  --hoshineko-places-bg: var(--md-sys-color-surface-container-high);
+  --hoshineko-content-bg: var(--md-sys-color-surface-container-low);
+  --hoshineko-tabstrip-bg: var(--hoshineko-places-bg);
 }

@@ -12,6 +12,7 @@
 #   scripts/remove-usocket.cjs 删除，见 AGENTS.md）。
 packages:
   - '.'
+  - 'packages/*'
 
 # 扁平布局与 npm 一致（electron-builder 收生产依赖、node-pty 原生模块、
 # @electron/rebuild 都按这个布局最稳）。pnpm 12 起非 registry 类配置

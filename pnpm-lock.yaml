@@ -224,6 +224,9 @@ importers:
         specifier: ^2.2.7
         version: 2.3.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
     devDependencies:
+      '@akiharahoshina/hoshineko-explorer-ui':
+        specifier: workspace:*
+        version: link:packages/ui
       '@electron/rebuild':
         specifier: ^4.2.0
         version: 4.2.1(supports-color@8.1.1)
@@ -278,6 +281,30 @@ importers:
       wait-on:
         specifier: ^9.1.0
         version: 9.1.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+
+  packages/ui:
+    devDependencies:
+      '@lit/react':
+        specifier: ^1.0.8
+        version: 1.0.8(@types/react@19.2.18)
+      '@material/web':
+        specifier: ^2.4.1
+        version: 2.5.0
+      '@types/react':
+        specifier: ^19.2.18
+        version: 19.2.18
+      '@types/react-dom':
+        specifier: ^19.2.5
+        version: 19.2.5(@types/react@19.2.18)
+      react:
+        specifier: ^19.2.7
+        version: 19.2.8
+      react-dom:
+        specifier: ^19.2.7
+        version: 19.2.8(react@19.2.8)
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
 
 packages:
 

@@ -1,7 +1,7 @@
 import React, { useId, useState } from 'react';
-import { IconButton } from './IconButton';
-import { Icon } from './Icon';
-import { Menu, MenuItem, Divider } from './md';
+import { IconButton } from '@akiharahoshina/hoshineko-explorer-ui/icon-button';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { Menu, MenuItem, Divider } from '@akiharahoshina/hoshineko-explorer-ui/md';
 import { t } from '../i18n';
 import type { SortBy, SortOrder } from '../utils/fileSort';
 import './SortControls.css';

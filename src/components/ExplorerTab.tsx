@@ -3,9 +3,9 @@ import { showToast, showProgressToast, updateProgress, finishToast, dismissToast
 import { useClipboard } from '../contexts/ClipboardContext';
 import { StatusBar } from './StatusBar';
 import { FileList } from './FileList';
-import { IconButton } from './IconButton';
-import { Icon } from './Icon';
-import { Button } from './Button';
+import { IconButton } from '@akiharahoshina/hoshineko-explorer-ui/icon-button';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
 import { FileSystemService } from '../services/FileSystemService';
 import type { IFile } from '../types/files';
 import type { DragClaimResult } from '../types/electron.d';
@@ -42,7 +42,7 @@ import { extractDropPaths, samePathSet } from '../utils/dragDrop';
 import { shouldSuppressDrop } from '../utils/nativeDragTracker';
 import { isPinReorderDragActive } from '../utils/pinReorderDrag';
 import { sortFiles, sortFilesByDir, type SortBy, type SortOrder } from '../utils/fileSort';
-import type { ContextMenuItem } from './ContextMenu';
+import type { ContextMenuItem } from '@akiharahoshina/hoshineko-explorer-ui/context-menu';
 import {
   checkConflicts,
   generateSafeName,

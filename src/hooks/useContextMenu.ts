@@ -1,6 +1,6 @@
 import { useState, useCallback } from 'react';
 import type { IFile, AllDevice, GvfsVolume } from '../types/files';
-import type { ContextMenuItem } from '../components/ContextMenu';
+import type { ContextMenuItem } from '@akiharahoshina/hoshineko-explorer-ui/context-menu';
 
 export function useContextMenu() {
   const [contextMenu, setContextMenu] = useState<{

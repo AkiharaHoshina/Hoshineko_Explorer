@@ -1,6 +1,7 @@
 # UI 组件库拆包可行性报告
 
-> 状态：分析完成（2026-11-29，基线 v4.0.1000），待实施。
+> 状态：**A0 第一批已实施**（2026-11-29）：`packages/ui` 已建、宿主已改为从包 import、
+> `theme.css`（`:root, :host`）/ `uiBaseStyles` / `typescaleStyleSheet` 已产出。A-/B 层待排期。
 > 目标包：`@akiharahoshina/hoshineko-explorer-ui`（React 19 + `@material/web`）。
 > 用途：① 宿主与插件共用同一批组件实例；② 插件 UI 在 Shadow DOM 里渲染宿主组件。
 

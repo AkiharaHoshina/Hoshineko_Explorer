@@ -1,6 +1,6 @@
 import React from 'react';
-import { Button } from '../Button';
-import { OutlinedSelect, SelectOption, OutlinedTextField } from '../md';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
+import { OutlinedSelect, SelectOption, OutlinedTextField } from '@akiharahoshina/hoshineko-explorer-ui/md';
 import { t } from '../../i18n';
 import type { PickerFilter } from '../../types/picker';
 

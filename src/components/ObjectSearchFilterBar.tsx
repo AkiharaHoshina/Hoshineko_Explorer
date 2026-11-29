@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useCallback } from 'react';
-import { FilterChip, SegmentedButton, SegmentedButtonSet, type SegmentedButtonSetSelectionDetail } from './md';
-import { Icon } from './Icon';
-import { IconButton } from './IconButton';
+import { FilterChip, SegmentedButton, SegmentedButtonSet, type SegmentedButtonSetSelectionDetail } from '@akiharahoshina/hoshineko-explorer-ui/md';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { IconButton } from '@akiharahoshina/hoshineko-explorer-ui/icon-button';
 import { t } from '../i18n';
 import { registerKeyboardZone, focusKeyboardTarget } from '../utils/focusZones';
 import { OBJECTS_CLASS_LABEL } from '../utils/objectsPath';

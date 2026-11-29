@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import type { IFile } from '../types/files';
-import { Icon } from './Icon';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
 import { PropertiesGrid } from './PropertiesGrid';
 import { t } from '../i18n';
 import './FilePreviewPanel.css';

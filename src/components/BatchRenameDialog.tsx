@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Dialog } from './Dialog';
-import { Button } from './Button';
-import { Icon } from './Icon';
-import { OutlinedTextField, Radio } from './md';
-import { MarqueeText } from './MarqueeText';
+import { Dialog } from '@akiharahoshina/hoshineko-explorer-ui/dialog';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { OutlinedTextField, Radio } from '@akiharahoshina/hoshineko-explorer-ui/md';
+import { MarqueeText } from '@akiharahoshina/hoshineko-explorer-ui/marquee-text';
 import { FileSystemService } from '../services/FileSystemService';
 import { t } from '../i18n';
 import {

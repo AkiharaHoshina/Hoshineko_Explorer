@@ -39,6 +39,7 @@
     "react-window": "^2.2.7"
   },
   "devDependencies": {
+    "@akiharahoshina/hoshineko-explorer-ui": "workspace:*",
     "@electron/rebuild": "^4.2.0",
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.13.3",

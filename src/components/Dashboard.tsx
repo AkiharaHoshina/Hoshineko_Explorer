@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
-import { Icon } from './Icon';
-import { ContextMenu } from './ContextMenu';
-import { MarqueeText } from './MarqueeText';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { ContextMenu } from '@akiharahoshina/hoshineko-explorer-ui/context-menu';
+import { MarqueeText } from '@akiharahoshina/hoshineko-explorer-ui/marquee-text';
 import './Dashboard.css';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { registerKeyboardZone } from '../utils/focusZones';

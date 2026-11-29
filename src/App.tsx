@@ -13,7 +13,7 @@ import { ThemeService } from "./services/ThemeService";
 import { FileSystemService } from "./services/FileSystemService";
 import { Sidebar, type SidebarPinnedItem } from "./components/Sidebar";
 import type { PinnedItem } from "./components/Dashboard";
-import { Icon } from "./components/Icon";
+import { Icon } from "@akiharahoshina/hoshineko-explorer-ui/icon";
 /* eslint-disable react-hooks/preserve-manual-memoization -- React Compiler 对超大型组件（AppContent ~3300 行，review 26 设置页面化后再度越过阈值）bail out，依赖数组由源码人工维护（该规则仅在编译跳过时审计） */
 import {
   SettingsContext,
@@ -22,8 +22,8 @@ import {
   type BackButtonKind,
   type DragFileAction,
 } from "./contexts/SettingsContext";
-import { ContextMenu } from "./components/ContextMenu";
-import type { ContextMenuItem } from "./components/ContextMenu";
+import { ContextMenu } from "@akiharahoshina/hoshineko-explorer-ui/context-menu";
+import type { ContextMenuItem } from "@akiharahoshina/hoshineko-explorer-ui/context-menu";
 import { HoshinekoNyaDialog } from "./components/HoshinekoNyaDialog";
 import { DEFAULT_TERMINAL_HEIGHT } from "./components/terminalConstants";
 
@@ -37,9 +37,9 @@ const TerminalPanel = lazy(() =>
 import { TitleBar } from "./components/TitleBar";
 import type { IFile, GvfsVolume } from "./types/files";
 import type { BackendConflictInfo, PortalRuntimeInfo } from "./types/electron";
-import { Dialog } from "./components/Dialog";
-import { Button } from "./components/Button";
-import { OutlinedTextField } from "./components/md";
+import { Dialog } from "@akiharahoshina/hoshineko-explorer-ui/dialog";
+import { Button } from "@akiharahoshina/hoshineko-explorer-ui/button";
+import { OutlinedTextField } from "@akiharahoshina/hoshineko-explorer-ui/md";
 import { TabBar } from "./components/TabBar";
 import { ExplorerTab } from "./components/ExplorerTab";
 import { OpenWithDialog } from "./components/OpenWithDialog";

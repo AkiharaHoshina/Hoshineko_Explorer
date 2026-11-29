@@ -1,4 +1,7 @@
-@import './theme/fallback.css';
+/* 主题默认值由 ui 包单源提供（v4.0.1000：`:root, :host` 版本，
+   插件 Shadow DOM 与宿主共用同一份）。宿主的 ThemeService 仍注入
+   `#app-theme` 覆盖这些默认值。 */
+@import '@akiharahoshina/hoshineko-explorer-ui/theme.css';
 @import '@fontsource/noto-sans-sc/chinese-simplified-400.css';
 @import '@fontsource/noto-sans-sc/chinese-simplified-700.css';
 
@@ -141,17 +144,8 @@ html {
   overflow: hidden;
 }
 
-:root {
-  /* Places 与标签页栏的公共区域色：用 surface-container-high，
-     与文件区（surface-container-low）拉开至少一级高程——低一级的
-     container 与 low 在深色下只差约 4/255，视觉上几乎同色。
-     两区严格共用同一变量，主题切换时一起重解。 */
-  --hoshineko-places-bg: var(--md-sys-color-surface-container-high);
-  /* Chrome 风格标签页：文件区与选中标签页必须严格同色，因此共用
-     同一个语义变量；标签条与 Places 同色。 */
-  --hoshineko-content-bg: var(--md-sys-color-surface-container-low);
-  --hoshineko-tabstrip-bg: var(--hoshineko-places-bg);
-}
+/* `--hoshineko-*`（places / content / tabstrip）随主题一并移入 ui 包的
+   `theme.css`（`:root, :host` 单源），此处不再重复定义。 */
 
 .app-shell {
   display: flex;
