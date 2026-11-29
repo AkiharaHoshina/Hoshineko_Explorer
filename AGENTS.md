@@ -151,6 +151,8 @@ No unit-test framework — e2e tests live in `scripts/e2e/` (Electron main-proce
   → 见 `docs/实现约定与历史坑点.md` §设置分类：导航合并。
 - **选择器/保存器同步规则（服务模式）**：主窗口的个性化设置经 4 份快照 JSON（`picker-prefs` / `picker-settings` / `theme-snapshot` / `sidebar-pinned`）→ 常驻进程 `fs.watch` → 广播注入；**改动其中任一条链路必须同步改 harness 的手工副本**（`scripts/e2e/harness.cjs`）。
   → 立即组/变更组字段清单、GUI 回落、sanitize 规则、测试覆盖见 `docs/选择器同步规则.md`。
+- **配置与主题的存储现状**：偏好**全部在渲染层 localStorage**（43 键：39 设置 + 4 数据），主进程不读、只在退出前 `flushStorageData()`；主题解析也在渲染层，注入 `<style id="app-theme">`（`:root` + `@media (prefers-color-scheme)`），明暗是**全局** `nativeTheme.themeSource`。
+  → 键清单/默认值/同步读取点（`main.tsx` 首帧缩放、i18n 语言等）/迁移红线/插件影响见 `docs/配置与主题存储现状.md`。
 - **v3.0.1002 那批约定**（粘贴优先级、外部剪贴板 uri-list/图片回落、AppImage store 重打包、AMD GPU sysfs 兜底、Material Symbols 子集需 `pnpm run icons:subset`、懒加载边界、MIME 批探测并发、对象实例页轮询 `isActive` 门控、拆分约定）：
   → 见 `docs/实现约定与历史坑点.md` §v3.0.1002 约定。
 

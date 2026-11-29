@@ -242,6 +242,20 @@ FAILED: 21-keyboard-nav / 22-dir-size / 69-settings-appearance-preview
 | `22-dir-size` | **22b/22c** 直接对 `node_modules` 行右键，但该行在仓库顶层目录里排第 10+ 位：react-window 的 overscan 让它**存在于 DOM 却在容器外**（实测 `el.top=958` vs 容器底 `838`），注入的右键落在列表外被丢弃 → `.context-menu` 永不出现 | 右键前 `h.scrollIntoView(win, sel)`（该 helper 会滚动 shadow 内 scroller 并校验元素真进了视口） |
 | `69-settings-appearance-preview` | 断言「滚动 600px 后预览吸顶」，但 sticky 受包含块 `.settings-section`（约 768px 高）约束，滚到 section 末尾附近预览会随内容移出——原值 600 正好压在边界上（`gap=-21`），图标放大到 96px 后边界前移就必挂 | 滚动量 600 → 300（已越过预览自然位置约 107px，且留足余量），并在用例里写明这个区间限制 |
 
+**修复后复跑全量（同日，`mutter --headless --virtual-monitor 1920x1080`，失败重试 1 次）**
+
+```
+===== HEADLESS pass=124 fail=0
+RETRIED（flake，需排查）:
+  scripts/e2e/107-gpu-multi-vendor.test.cjs
+```
+
+- **124/124 全绿**，21 / 22 / 69 三套均通过（修复生效）。
+- **1 例未定性 flake**：`107-gpu-multi-vendor` 首次失败、重试通过。该套依赖多厂商 GPU
+  枚举（真实 `lspci`/sysfs + 假数据），需要单独看它首次失败的输出再定性——
+  **这一条仍挂着，不算「已修」**。
+- 桌面侧：跑前/跑后 niri 窗口数不变，全程 0 个测试窗口出现在真实会话。
+
 ## 六、已知限制（不做的事）
 
 - 不支持 Xorg / Xvfb：需要额外装包，且属于「依赖 xorg」，与目标冲突。
