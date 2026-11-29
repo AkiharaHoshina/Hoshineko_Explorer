@@ -83,6 +83,23 @@ function parseRangeHeader(header, size) {
 
 /** 所有测试窗口集合（getWindows 供窗口级广播 handler 使用） */
 const windows = new Set();
+
+/**
+ * 最近创建的测试窗口（失败工件/诊断快照用：`h.run` 不知道具体用例用了哪个窗口）。
+ * @type {Electron.BrowserWindow|null}
+ */
+let lastCreatedWindow = null;
+
+/**
+ * 用例筛选（`--only <子串>` 或 `HOSHINEKO_E2E_ONLY`）：
+ * 只跑名字包含该子串的 `h.run`，便于单条迭代（00 秒级反馈，而不是整文件 40s）。
+ * @type {string|null}
+ */
+const ONLY_FILTER = (() => {
+  const i = process.argv.indexOf('--only');
+  if (i >= 0 && process.argv[i + 1]) return process.argv[i + 1];
+  return process.env.HOSHINEKO_E2E_ONLY || null;
+})();
 /** 每窗口启动路径（app:get-startup-path，与 main.ts 同步） */
 const startupPathByWindow = new WeakMap();
 /** 每窗口启动定位提示（FileManager1 ShowItems/ShowItemProperties，与 main.ts 同步） */
@@ -673,7 +690,11 @@ async function createTestWindow({ argv = [], picker = false, pickerConfig = null
     ...(parent ? { parent } : {}),
   });
   windows.add(win);
-  win.on('closed', () => windows.delete(win));
+  lastCreatedWindow = win;
+  win.on('closed', () => {
+    windows.delete(win);
+    if (lastCreatedWindow === win) lastCreatedWindow = null;
+  });
   // 隐藏工作区（可选）：窗口映射后挪走，再补一次兜底（映射可能滞后）
   setTimeout(parkE2EWindows, 150);
   setTimeout(parkE2EWindows, 600);
@@ -1304,7 +1325,41 @@ async function clickPlace(win, ligature) {
  * 运行单个测试：捕获异常并记录失败，最后 finish() 汇总退出码。
  */
 let failures = 0;
+/**
+ * 保存失败工件（截图），返回文件路径（失败不影响测试结果）。
+ *
+ * @param {string} name 用例名（做文件名字符安全化）
+ * @returns {Promise<string|null>} 截图路径；不可用时 null
+ */
+async function saveFailureArtifact(name) {
+  const dir = process.env.HOSHINEKO_E2E_ARTIFACTS || '/tmp/opencode/artifacts';
+  const win = lastCreatedWindow && !lastCreatedWindow.isDestroyed()
+    ? lastCreatedWindow
+    : [...windows].find((w) => !w.isDestroyed());
+  if (!win) return null;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const safe = name.replace(/[^\w\u4e00-\u9fa5.-]+/g, '_').slice(0, 60);
+    const file = path.join(dir, `${safe}-${Date.now()}.png`);
+    const img = await win.webContents.capturePage();
+    fs.writeFileSync(file, img.toPNG());
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 运行单个用例：捕获异常、记录失败，并自动留证据（截图 + 屏幕状态快照）。
+ *
+ * `--only <子串>`（或 `HOSHINEKO_E2E_ONLY`）存在时，名字不含该子串的用例
+ * 直接跳过（不计通过/失败）——单条迭代用。
+ *
+ * @param {string} name 用例名（用于断言输出与筛选）
+ * @param {() => Promise<void>} fn 用例主体
+ */
 async function run(name, fn) {
+  if (ONLY_FILTER && !name.includes(ONLY_FILTER)) return;
   try {
     await fn();
     console.log(`  ✓ ${name}`);
@@ -1312,6 +1367,10 @@ async function run(name, fn) {
     failures += 1;
     console.error(`  ✗ ${name}`);
     console.error(`    ${(e && e.stack) || e}`);
+    const shot = await saveFailureArtifact(name);
+    if (shot) console.error(`    截图: ${shot}`);
+    const snap = await failureSnapshot(lastCreatedWindow);
+    if (snap) console.error(`    屏幕状态: ${JSON.stringify(snap)}`);
   }
 }
 
@@ -1409,6 +1468,7 @@ module.exports = {
   waitFor,
   pumpFrames,
   failureSnapshot,
+  saveFailureArtifact,
   elementCenter,
   activateSidebarPageFor,
   clickAt,

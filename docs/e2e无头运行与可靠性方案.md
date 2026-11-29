@@ -162,17 +162,18 @@ echo "===== HEADLESS pass=$pass fail=$fail"
 
 ### P0（最高性价比，先做）
 
-1. **失败自动留证据**：harness 在用例失败时保存
-   - `capturePage()` 截图 → `/tmp/opencode/artifacts/<suite>/<case>.png`
-   - DOM 摘要：`innerText` 前 800 字、`document.activeElement`、
-     打开的 `md-dialog` / `.context-menu` 数量、可见视图标志、tabs + breadcrumb
-   - 渲染进程 console 尾 + 主进程日志尾
-   - 直接把摘要拼进失败信息
+1. **失败自动留证据**——**已落地**：`h.run` 捕获异常时自动
+   - `capturePage()` 截图 → `${HOSHINEKO_E2E_ARTIFACTS:-/tmp/opencode/artifacts}/<用例名>-<时间戳>.png`
+   - `failureSnapshot()` 屏幕状态（视图 / 列表条数 / AutoSizer / 对话框 /
+     右键菜单 / 焦点 / 路径 / rAF 是否流动 / 正文前 200 字）
+   - 两者都直接拼进失败输出（不再需要手写调试脚本复现）
+   - 未做：渲染进程 console 尾 / 主进程日志尾（下一轮补）
 2. **`waitFor` 自诊断**：超时不再只吐表达式，而是「我看到了什么」
    ——**已落地**（`failureSnapshot`，见 §五）。
 3. **帧看门狗**：建窗 / `did-finish-load` 自动 `pumpFrames`——**已落地**；
    被最小化过的窗口改用「换窗口」（见 K2）。
-4. **`--only <case>` 过滤**：单条用例迭代从 40s 降到 5s。
+4. **`--only <子串>` 过滤**——**已落地**：`pnpm exec electron scripts/e2e/105-*.test.cjs --only 105c`
+   （也支持 `HOSHINEKO_E2E_ONLY=105c`），未命中的用例直接跳过，单条迭代 5s 级。
 
 ### P1（确定性规则，改测试习惯）
 
@@ -209,7 +210,7 @@ echo "===== HEADLESS pass=$pass fail=$fail"
 
 | 文件 | 改动 |
 | --- | --- |
-| `scripts/e2e/harness.cjs` | ① `pumpFrames(win)`（踢帧，轮询到 rAF 回调）② 建窗后 + 每次 `did-finish-load` 自动踢帧 ③ `failureSnapshot(win)` + `waitFor` 超时自动附「屏幕状态」快照（rafFlowing / 当前视图 / 列表条数 / AutoSizer / 对话框 / 焦点 / 正文前 200 字）④ `disable-backgrounding-occluded-windows` / `disable-renderer-backgrounding` ⑤ 保留 `parkE2EWindows()`（`HOSHINEKO_E2E_HIDDEN_WS=1` 的隐藏工作区兜底） |
+| `scripts/e2e/harness.cjs` | ① `pumpFrames(win)`（踢帧，轮询到 rAF 回调）② 建窗后 + 每次 `did-finish-load` 自动踢帧 ③ `failureSnapshot(win)` + `waitFor` 超时 / `h.run` 失败自动附「屏幕状态」④ 失败自动截图（`saveFailureArtifact`）⑤ `--only <子串>` 用例过滤 ⑥ `disable-backgrounding-occluded-windows` / `disable-renderer-backgrounding` ⑦ 保留 `parkE2EWindows()`（`HOSHINEKO_E2E_HIDDEN_WS=1` 的隐藏工作区兜底） |
 | `scripts/e2e/15-title-bar.test.cjs` | 最大化前先 `unmaximize()` + 等图标回 `crop_square`；最小化段结束后**换窗口**继续（不依赖帧恢复） |
 | `scripts/e2e/105-dashboard-off-startup.test.cjs` | 「首屏就绪」等待放宽到 20s（无头软件渲染下建窗更慢） |
 

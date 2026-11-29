@@ -41,6 +41,11 @@ No unit-test framework — e2e tests live in `scripts/e2e/` (Electron main-proce
   ```
   **不要用 Xvfb**（要装包、本质是 X11）与 Electron 自带 `--ozone-platform=headless`
   （本机 SIGSEGV）。细节与实测证据见 `docs/e2e无头运行与可靠性方案.md`。
+- 单条迭代：`pnpm exec electron scripts/e2e/<file>.test.cjs --only <子串>`
+  （也支持 `HOSHINEKO_E2E_ONLY`）——未命中的 `h.run` 直接跳过。
+- 用例失败会**自动留证据**：截图写到 `${HOSHINEKO_E2E_ARTIFACTS:-/tmp/opencode/artifacts}/`，
+  同时输出「屏幕状态」快照（视图/列表条数/AutoSizer/对话框/焦点/路径/rAF 是否流动）——
+  先看这两样再决定要不要复现，不要上来就手写调试脚本。
 - 无头三坑（`mutter --headless` 实测）：
   - **虚拟显示器尺寸必须大于窗口默认尺寸**（用 `1920x1080`）：与窗口同为 1400×900 时
     窗口启动即被判「已最大化」，e2e 15 的「最大化」点击实际是「还原」。
