@@ -227,6 +227,13 @@
     应用随后的一次写入覆盖。做法：`h.setConfig(...)` 放在 `createTestWindow` 之前。
     `sidebar.pinned` 之类只在用户操作时写，可以中途种。
 
+  - **假 sysfs 设备必须连 `system:write-object` 一起 mock**（e2e 98d，实测）：
+    用例里 `system:read-object` 返回 `{ kind:'backlight', writable:true }` 让滑条
+    可动，但真正写入走的是 `system:write-object` → `/sys/class/backlight/<假 id>`；
+    假 id 不存在 → handler 立刻 `NO_DEVICE` → 乐观更新被 React 复位，方向键断言
+    就变成「错误往返与采样延时赛跑」（实测 2/3 失败，不是每轮都挂）。假设备要
+    把写入也 mock 成 `{ ok:true, previous }`，并顺手断言写出的值。
+
   - **`/tmp` 被自己的临时目录塞满 → 整轮 e2e 从某一套起全线失败**（实测）：
     每个用例一个独立进程、`mkdtempSync` 建的沙箱不会自动清理；一天十几轮全量后
     堆到 8947 个目录、tmpfs 用到 80%，此后所有套件报
