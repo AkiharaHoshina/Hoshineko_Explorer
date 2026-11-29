@@ -57,6 +57,16 @@ export interface ConfigSnapshot {
   restricted?: boolean;
 }
 
+/** 单键变更广播（`config:changed` 的载荷；主进程是唯一广播者） */
+export interface ConfigChange {
+  /** 被写入的键 */
+  key: string;
+  /** 写入后的值（已通过 schema 校验） */
+  value: unknown;
+  /** 本次写入后的全局修订号（可用于丢弃乱序的旧消息） */
+  revision: number;
+}
+
 /** 写入结果 */
 export type ConfigSetResult =
   | { ok: true; revision: number }

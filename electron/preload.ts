@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ConfigDiagnostics, ConfigSetResult, ConfigSnapshot } from './configStore';
+import type { ConfigChange, ConfigDiagnostics, ConfigSetResult, ConfigSnapshot } from './configStore';
 
 /** 对象写成功广播载荷（review 25 ④；与 src/types/electron.d.ts 的 ObjectWriteEvent 同构） */
 interface ObjectWriteEventPayload {
@@ -34,14 +34,58 @@ const configSnapshot: ConfigSnapshot | undefined = (() => {
   }
 })();
 
+/**
+ * 配置变更订阅者（每个窗口一个 `ipcRenderer` 监听，见 `configOnChanged`）。
+ * @type {Set<(change: ConfigChange) => void>}
+ */
+const configChangeListeners = new Set<(change: ConfigChange) => void>();
+
+/**
+ * 广播分发：一个监听 → 所有订阅者。单个订阅者抛错不能拖垮其余订阅者
+ * （某个 hook 的 setState 失败不该让其他设置失去同步）。
+ */
+ipcRenderer.on('config:changed', (_event, change: ConfigChange) => {
+  for (const listener of [...configChangeListeners]) {
+    try {
+      listener(change);
+    } catch (error) {
+      console.error('[config] 变更订阅者异常：', error);
+    }
+  }
+});
+
 contextBridge.exposeInMainWorld('electron', {
-  /** 启动时的配置快照（只读；运行期变更订阅在 v0 步 3 接入） */
+  /** 启动时的配置快照（只读；运行期变更订阅见 configOnChanged，v0 步 4） */
   configSnapshot,
   /** 配置诊断：目录/状态/修订号/坏文件清单（不含配置值） */
   configDiagnostics: () => ipcRenderer.invoke('config:diagnostics') as Promise<ConfigDiagnostics>,
   /** 首次升级迁移：把旧 localStorage 里实际存在的键交给主进程落盘（服务模式返回 READ_ONLY） */
   configMigrate: (legacy: Record<string, unknown>) =>
     ipcRenderer.invoke('config:migrate', legacy) as Promise<ConfigSetResult>,
+  /**
+   * 写入一个键值批次（主进程是唯一写者；服务模式返回 READ_ONLY）。
+   *
+   * @param patch - 键值对（可跨 `config.json` / `state.json`）
+   * @param expectedRevision - 可选 CAS：与当前修订号不符时返回 REVISION_CONFLICT
+   */
+  configSet: (patch: Record<string, unknown>, expectedRevision?: number) =>
+    ipcRenderer.invoke('config:set', patch, expectedRevision) as Promise<ConfigSetResult>,
+  /**
+   * 订阅运行期配置变更（主进程写入成功后向所有窗口广播）。
+   *
+   * 每个窗口只有**一个** `ipcRenderer` 监听，由本模块分发给所有订阅者：
+   * `useLocalStorage` 在每个窗口有 60+ 个实例，逐个挂 `ipcRenderer.on`
+   * 会撞上 EventEmitter 的 10 个监听上限（实测 MaxListenersExceededWarning）。
+   *
+   * @param listener - 收到单键变更时调用
+   * @returns 取消订阅函数（组件卸载时调用）
+   */
+  configOnChanged: (listener: (change: ConfigChange) => void) => {
+    configChangeListeners.add(listener);
+    return () => {
+      configChangeListeners.delete(listener);
+    };
+  },
   /** 读取 Matugen 主题 CSS（传 customPath 时读该文件，否则读默认 ~/.config/matugen/theme.css） */
   getThemeCss: (customPath?: string) => ipcRenderer.invoke('theme:get-css', customPath),
   /** 加载用户选择的 Matugen 配置文件/目录（css 或颜色 json；目录内自动查找） */

@@ -756,9 +756,10 @@ ipcMain.handle('theme:get-css', async (_event, customPath?: unknown) => {
   }
 });
 
-// ── 配置存储（v0 步 2：只读接线，权威仍在渲染层 localStorage）──
-// 步 2 只把「主进程读配置」这条链路接上，没有任何调用方真正用这些值：
-// 渲染层拿到 `window.electron.configSnapshot` 但不读它。写入口在步 5 打开。
+// ── 配置存储（v0 步 2–4：读已接管，写仍在渲染层 localStorage）──
+// 步 2 只把「主进程读配置」这条链路接上；步 3 起渲染层用它做首帧同步读，
+// 步 4 起 hook 也改读配置并订阅 `config:changed`。写入 IPC 已就绪，但渲染层
+// 的 setter 仍写 localStorage——切换在步 5（含一次性迁移与写合并）。
 
 /**
  * 配置目录：`$XDG_CONFIG_HOME/HoshinekoFM`，缺省 `~/.config/HoshinekoFM`。
@@ -815,6 +816,52 @@ ipcMain.handle('config:migrate', (_event, legacy: unknown): ConfigSetResult => {
     return { ok: false, code: 'INVALID_PAYLOAD' };
   }
   return configStore.migrate(legacy as Record<string, unknown>);
+});
+
+/**
+ * 把一次成功写入按**单键**广播给所有窗口（含选择器窗口）。
+ *
+ * 为什么按单键而不是整份快照：渲染层的消费方是 `useLocalStorage`（每个
+ * 实例只关心自己那个键），整份广播会让 60 多个 hook 全部重新渲染。载荷里
+ * 带 `revision`，订阅方可用它丢弃乱序的旧消息。
+ *
+ * @param key - 被写入的键
+ * @param value - 写入后的值（已通过 schema 校验）
+ * @param revision - 本次写入后的全局修订号
+ */
+function broadcastConfigChange(key: string, value: unknown, revision: number): void {
+  for (const win of getWindows()) {
+    if (win.isDestroyed()) continue;
+    win.webContents.send('config:changed', { key, value, revision });
+  }
+}
+
+/**
+ * 配置写入（唯一写入口）。
+ *
+ * 渲染层在 v0 步 4 只用它做「运行期变更 → 广播」这条链路；真正的写入
+ * 切换（`useLocalStorage` 的 setter 改走这里）在步 5。服务模式拒绝写：
+ * picker 的偏好是会话级覆盖，不落盘（见设计稿 §六）。
+ *
+ * @param patch - 键值对批次（可跨 `config.json` / `state.json`）
+ * @param expectedRevision - 可选 CAS：与当前修订号不符时返回 `REVISION_CONFLICT`
+ * @returns 写入结果；成功时会向所有窗口广播 `config:changed`
+ */
+ipcMain.handle('config:set', (_event, patch: unknown, expectedRevision?: unknown): ConfigSetResult => {
+  if (SERVICE_ONLY_MODE) return { ok: false, code: 'READ_ONLY' };
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ok: false, code: 'INVALID_PAYLOAD' };
+  }
+  const expected = typeof expectedRevision === 'number' ? expectedRevision : undefined;
+  const result = configStore.set(patch as Record<string, unknown>, expected);
+  if (result.ok) {
+    // 写入值已过 schema 校验，容器/数组在这里深拷贝一次，避免与 store 内部
+    // 状态共享引用（广播是跨进程结构化克隆，但同进程的 e2e harness 不会克隆）
+    for (const [key, value] of Object.entries(patch)) {
+      broadcastConfigChange(key, structuredClone(value), result.revision);
+    }
+  }
+  return result;
 });
 
 /**

@@ -308,8 +308,9 @@ function registerIpc() {
 
   const { startWatching, stopWatching } = require(path.join(DIST_ELECTRON, 'fsWatcher.js'));
 
-  // 配置存储（v0 步 2，与 main.ts 的 config:snapshot / config:diagnostics /
-  // config:migrate 同步）：**preload 顶层会 sendSync('config:snapshot')**，
+  // 配置存储（v0 步 2–4，与 main.ts 的 config:snapshot / config:diagnostics /
+  // config:migrate / config:set（含 config:changed 广播）同步）：
+  // **preload 顶层会 sendSync('config:snapshot')**，
   // 缺这个 handler 会让窗口创建直接挂死。目录固定指向沙箱
   // （HOSHINEKO_E2E_CONFIG_DIR 可覆盖），绝不碰真实 ~/.config。
   const configDir = process.env.HOSHINEKO_E2E_CONFIG_DIR
@@ -325,6 +326,25 @@ function registerIpc() {
       return { ok: false, code: 'INVALID_PAYLOAD' };
     }
     return configStore.migrate(legacy);
+  });
+  // 写入入口 + 单键广播（与 main.ts 的 config:set / config:changed 同步）
+  ipcMain.handle('config:set', (_event, patch, expectedRevision) => {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      return { ok: false, code: 'INVALID_PAYLOAD' };
+    }
+    const result = configStore.set(
+      patch,
+      typeof expectedRevision === 'number' ? expectedRevision : undefined,
+    );
+    if (result.ok) {
+      for (const win of getWindows()) {
+        if (win.isDestroyed()) continue;
+        for (const [key, value] of Object.entries(patch)) {
+          win.webContents.send('config:changed', { key, value, revision: result.revision });
+        }
+      }
+    }
+    return result;
   });
 
   // ── 以下与 main.ts 顶层直接注册的 handler 一一对应 ──

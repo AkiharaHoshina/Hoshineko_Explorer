@@ -24,19 +24,39 @@ const fs = require('fs');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
-    /** 打开保存器窗口（排除主窗口） */
+    /**
+     * 打开保存器窗口（排除主窗口）。
+     *
+     * 两处「就绪」不能省：
+     * - 窗口按「本次新建」定位（上一段的选择器关闭是异步的，可能还留在窗口
+     *   集合里——拿到正在销毁的 webContents 后续操作全落空，e2e 38 踩过）；
+     * - **目录列表就绪**：背景菜单的「新建文件夹」会用打开那一刻的 `files`
+     *   快照做重名校验（见 FilePicker 的 bgMenuItems），列表还空时对话框拿到
+     *   的是空集合 → 输入同名也不报错。全量里 58 因此重试才过（单跑列表加载
+     *   太快，10/10 都碰不到）。
+     */
     const openSavePicker = async () => {
+      const existing = new Set(h.getWindows().filter((w) => w !== win).map((w) => w.id));
       await h.js(win, `window.electron.openPicker({ mode: 'save', initialPath: ${JSON.stringify(dir)} }).catch(() => {}); true`);
       let picker = null;
       const start = Date.now();
       while (Date.now() - start < 10000) {
-        const wins = h.getWindows().filter((w) => w !== win && !w.isDestroyed());
+        const wins = h.getWindows().filter(
+          (w) => w !== win && !w.isDestroyed() && !existing.has(w.id),
+        );
         if (wins.length > 0) { picker = wins[0]; break; }
         await h.sleep(100);
       }
       h.assert.ok(picker, '应创建保存器窗口');
       await h.waitFor(picker, `!!document.querySelector('.picker-topbar')`);
       await h.waitFor(picker, `!!document.querySelector('.picker-footer md-outlined-text-field')`);
+      // 目录列表就绪：已有条目真正渲染出来再返回（重名校验的快照来源）
+      await h.waitFor(
+        picker,
+        `[...document.querySelectorAll('.file-list-item')]
+          .some((el) => (el.dataset.path || '').endsWith('/existing.txt'))`,
+        { timeout: 8000 },
+      );
       return picker;
     };
 
@@ -166,11 +186,14 @@ const fs = require('fs');
 
     // ── 4) 选择模式（items）：背景右键无菜单 ──
     {
+      const existing = new Set(h.getWindows().filter((w) => w !== win).map((w) => w.id));
       await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }).catch(() => {}); true`);
       let picker = null;
       const start = Date.now();
       while (Date.now() - start < 10000) {
-        const wins = h.getWindows().filter((w) => w !== win && !w.isDestroyed());
+        const wins = h.getWindows().filter(
+          (w) => w !== win && !w.isDestroyed() && !existing.has(w.id),
+        );
         if (wins.length > 0) { picker = wins[0]; break; }
         await h.sleep(100);
       }

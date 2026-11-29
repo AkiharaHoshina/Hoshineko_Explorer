@@ -235,6 +235,16 @@ export interface ConfigSnapshot {
     restricted?: boolean;
 }
 
+/** 单键变更广播（`config:changed` 的载荷，与 electron/configStore.ts 的 ConfigChange 同构） */
+export interface ConfigChange {
+    /** 被写入的键 */
+    key: string;
+    /** 写入后的值（已通过 schema 校验） */
+    value: unknown;
+    /** 本次写入后的全局修订号（可用于丢弃乱序的旧消息） */
+    revision: number;
+}
+
 /** 配置写入 / 迁移结果（与 electron/configStore.ts 的 ConfigSetResult 同构） */
 export type ConfigSetResult =
     | { ok: true; revision: number }
@@ -280,6 +290,14 @@ export interface IElectronAPI {
     configDiagnostics: () => Promise<ConfigDiagnostics>;
     /** 首次升级迁移（服务模式返回 READ_ONLY） */
     configMigrate: (legacy: Record<string, unknown>) => Promise<ConfigSetResult>;
+    /** 写入一个键值批次（主进程是唯一写者；服务模式返回 READ_ONLY） */
+    configSet: (patch: Record<string, unknown>, expectedRevision?: number) => Promise<ConfigSetResult>;
+    /**
+     * 订阅运行期配置变更（主进程写入成功后广播到所有窗口）。
+     *
+     * @returns 取消订阅函数
+     */
+    configOnChanged: (listener: (change: ConfigChange) => void) => () => void;
     getThemeCss: (customPath?: string) => Promise<string | null>;
     /**
      * 加载用户选择的 Matugen 主题（选择器 items 模式可选目录）：文件须为
