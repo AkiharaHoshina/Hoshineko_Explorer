@@ -232,13 +232,15 @@ FAILED: 21-keyboard-nav / 22-dir-size / 69-settings-appearance-preview
   说明本轮没有「靠重试蒙过去」的用例，剩下的 3 套是**确定性失败**，需单独定位。
 - 桌面侧：niri 窗口数跑前/跑后不变，全程无测试窗口出现在真实会话。
 
-**剩余 3 套的待办**（下一轮 `--only` 单条迭代；先看自动截图 + 「屏幕状态」快照）：
+**这 3 套已定位并修复**（都不是产品缺陷，全部是「用例假设随实现/仓库状态漂移」；
+修复后各套在本机 `mutter --headless` 上连跑验证：21 ×3 轮（11 例全绿）、22 ×2 轮、
+69 ×2 轮）：
 
-| 套件 | 状态 |
-| --- | --- |
-| `21-keyboard-nav` | 确定性失败，未定位 |
-| `22-dir-size` | 确定性失败（疑似真实 `du -sb` 耗时/环境依赖），未定位 |
-| `69-settings-appearance-preview` | 确定性失败，未定位 |
+| 套件 | 根因 | 修法 |
+| --- | --- | --- |
+| `21-keyboard-nav` | ① **21d** 只造 30 个文件，但目标条目算作 `f{3*cols}`——网格列数由窗口宽度决定，本机 11 列 → 需要 33 项，目标根本不存在（`elementCenter not found`）② **21f/21h** 用「渲染条数 ≥ 10」当「列表就绪」信号，而 react-window 只渲染视口内的行：前置用例把 `settings.iconSize` 留成 128px 后行高达 80px，13 项里只放得下 9 行 → 条件永远不成立 | ① 文件数 30 → 60（覆盖到 20 列）② 就绪判定改成「首项 `data-path` 已渲染」；21f 列表段显式写 `iconSize: 48` 消除对前置用例的依赖 |
+| `22-dir-size` | **22b/22c** 直接对 `node_modules` 行右键，但该行在仓库顶层目录里排第 10+ 位：react-window 的 overscan 让它**存在于 DOM 却在容器外**（实测 `el.top=958` vs 容器底 `838`），注入的右键落在列表外被丢弃 → `.context-menu` 永不出现 | 右键前 `h.scrollIntoView(win, sel)`（该 helper 会滚动 shadow 内 scroller 并校验元素真进了视口） |
+| `69-settings-appearance-preview` | 断言「滚动 600px 后预览吸顶」，但 sticky 受包含块 `.settings-section`（约 768px 高）约束，滚到 section 末尾附近预览会随内容移出——原值 600 正好压在边界上（`gap=-21`），图标放大到 96px 后边界前移就必挂 | 滚动量 600 → 300（已越过预览自然位置约 107px，且留足余量），并在用例里写明这个区间限制 |
 
 ## 六、已知限制（不做的事）
 

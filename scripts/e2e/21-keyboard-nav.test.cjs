@@ -214,7 +214,11 @@ const h = require('./harness.cjs');
   await h.run('21d Shift 范围选择（网格矩形/跨分类/锚点行基准 + 列表连续扩展）', async () => {
     const dir = h.tempDir();
     const entries = { 'zdir/inner.txt': 'i' };
-    for (let i = 1; i <= 30; i++) {
+    // 文件数必须覆盖「末列三行」：矩形的目标 = f{3*cols}，每行实际列数
+    // 随窗口/缩放变化（1400 宽 + 64px 图标约 11–12 列，即需要 ≥ 36 项）。
+    // 只用 30 项时 3*cols > 30 → 目标条目根本不存在（曾在本机 11 列时
+    // 找 f33 失败）。60 项可覆盖到 20 列。
+    for (let i = 1; i <= 60; i++) {
       entries[`f${String(i).padStart(2, '0')}.txt`] = 'x';
     }
     h.makeFileTree(dir, entries);
@@ -767,9 +771,13 @@ const h = require('./harness.cjs');
       win,
       `localStorage.setItem('settings.groupingEnabled', JSON.stringify(false));
        localStorage.setItem('settings.viewMode', JSON.stringify('list'));
+       localStorage.setItem('settings.iconSize', JSON.stringify(48));
        location.reload();`,
     );
-    await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
+    // 用「首项已渲染」而不是「条数 ≥ N」判定列表就绪：react-window 只渲染
+    // 视口内的行，行高随 settings.iconSize 变化（前置用例留过 128px →
+    // 只能放下 9 行），条数阈值会随布局漂移而误报。
+    await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/f001.txt"]')`);
 
     await clickLastFullyVisible();
     const beforeL = (await scrollEl()).value.top;
@@ -837,7 +845,9 @@ const h = require('./harness.cjs');
     h.makeFileTree(dir, all);
 
     const win = await h.createTestWindow({ argv: ['electron', dir] });
-    await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
+    // 首屏只等「首项已渲染」：行高随 settings.iconSize（前置用例可能留 128px）
+    // 与视图模式变化，条数阈值会随布局漂移（详见 21f 同处注释）
+    await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/f01.txt"]')`);
 
     await h.js(
       win,
@@ -919,7 +929,9 @@ const h = require('./harness.cjs');
     h.makeFileTree(dir, entries);
 
     const win = await h.createTestWindow({ argv: ['electron', dir] });
-    await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
+    // 同上：只等首项渲染。本用例只有 13 项，若前置用例留下 list + 128px 图标，
+    // 视口只放得下 9 行 → 「条数 ≥ 10」永远等不到
+    await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/d01"]')`);
 
     await h.js(
       win,

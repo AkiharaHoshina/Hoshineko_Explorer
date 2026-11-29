@@ -183,10 +183,16 @@ const marqueeCountExpr = `document.querySelectorAll('.settings-preview .marquee-
     // ── review 29 #1：吸顶后预览顶部贴地址栏（无裸条透出）──
     // 滚动容器滚过预览自然位置后，预览吸顶（top:0 = 滚动容器上沿），
     // 设置页顶栏 margin-bottom 已归 0 → 预览 top 与顶栏 bottom 间隙 ≤ 1px
+    // ⚠ 滚动量必须落在「已越过预览自然位置」但「仍在 .settings-section 内」的
+    // 区间：sticky 受包含块（.settings-section，本页约 768px 高）约束，
+    // 滚到该 section 末尾附近时预览会随内容一起移出视口（CSS 正常行为）。
+    // 原先写死 600 正好压在这个边界上（section 底 - 预览高），图标放大到
+    // 96px 后边界前移 20 余 px → 稳定失败。300 既已越过自然位置（预览在
+    // 滚动前距容器上沿约 107px），又留足余量。
     const stickInfo = await h.js(win, `(() => {
       const sc = document.querySelector('.settings-page-scroll');
       if (!sc) return null;
-      sc.scrollTop = 600;
+      sc.scrollTop = 300;
       return true;
     })()`, true);
     await h.sleep(300);
@@ -196,9 +202,19 @@ const marqueeCountExpr = `document.querySelectorAll('.settings-preview .marquee-
       if (!sc || !p) return null;
       const scTop = sc.getBoundingClientRect().top;
       const pTop = p.getBoundingClientRect().top;
-      return { gap: Math.round(pTop - scTop), sticky: pTop >= scTop - 1 && pTop <= scTop + 1 };
+      return {
+        gap: Math.round(pTop - scTop),
+        sticky: pTop >= scTop - 1 && pTop <= scTop + 1,
+        scrollTop: Math.round(sc.scrollTop),
+        scrollHeight: sc.scrollHeight,
+        clientHeight: sc.clientHeight,
+        previewNaturalTop: Math.round(p.offsetTop),
+      };
     })()`);
-    h.assert.ok(stickyGap.value?.sticky === true, '滚动后预览应吸顶（贴滚动容器上沿）');
+    h.assert.ok(
+      stickyGap.value?.sticky === true,
+      `滚动后预览应吸顶（贴滚动容器上沿），实际 ${JSON.stringify(stickyGap.value)}`,
+    );
     // review 29.3：挂顶时底部分割线着色（--stuck 类）、回顶后消失
     await h.waitFor(win, `!!document.querySelector('.settings-preview-fixed--stuck')`, 8000);
     const stuckBorder = await h.js(win, `getComputedStyle(document.querySelector('.settings-preview-fixed--stuck')).borderBottomColor`);

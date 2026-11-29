@@ -75,7 +75,12 @@ const h = require('./harness.cjs');
     // stall 1.5s：若误发 du，stall 期内大小行会停在「计算中」而非「已禁用」
     process.env.HOSHINEKO_DU_STALL_MS = '1500';
 
-    await h.rightClickEl(win, `.file-list-item[data-path="${h.ROOT}/node_modules"]`);
+    // 先滚进视口再右键：react-window 会把视口外的行也渲染出来（overscan），
+    // 元素「存在」不等于「可点」——node_modules 在仓库顶层目录里排第 10 个
+    // 之后，1400×900 下中心点落在列表容器外，注入的右键被丢弃（曾稳定失败）。
+    const nmSel = `.file-list-item[data-path="${h.ROOT}/node_modules"]`;
+    await h.scrollIntoView(win, nmSel);
+    await h.rightClickEl(win, nmSel);
     await h.waitFor(win, `document.querySelectorAll('.context-menu md-list-item').length >= 1`);
     const clicked = await h.js(
       win,
@@ -123,7 +128,12 @@ const h = require('./harness.cjs');
     process.env.HOSHINEKO_DU_STALL_MS = '2000';
     process.env.HOSHINEKO_DU_TIMEOUT_MS = '400';
 
-    await h.rightClickEl(win, `.file-list-item[data-path="${h.ROOT}/node_modules"]`);
+    // 先滚进视口再右键：react-window 会把视口外的行也渲染出来（overscan），
+    // 元素「存在」不等于「可点」——node_modules 在仓库顶层目录里排第 10 个
+    // 之后，1400×900 下中心点落在列表容器外，注入的右键被丢弃（曾稳定失败）。
+    const nmSel = `.file-list-item[data-path="${h.ROOT}/node_modules"]`;
+    await h.scrollIntoView(win, nmSel);
+    await h.rightClickEl(win, nmSel);
     await h.waitFor(win, `document.querySelectorAll('.context-menu md-list-item').length >= 1`);
     const clicked = await h.js(
       win,
