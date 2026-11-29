@@ -223,6 +223,17 @@ exit 1
     await h.setReactInput(win, '.omnibar.mode-edit .omnibar-input', 'objects://gpu/intel-999');
     await h.key(win, 'Enter');
     await h.waitFor(win, `document.querySelectorAll('.object-row').length === 1`, { timeout: 8000 });
+    // 归一化是**异步**的（实测 Enter 后约 100ms 才把路径从
+    // objects://gpu/intel-999 修正为 objects://gpu；`.object-row` 从上一页
+    // 就在，所以它不能当「归一完成」信号）。过早 clickEl('.omnibar-trigger')
+    // 会让 enterEdit 抓到尚未修正的 currentPath——实测读到
+    // `objects://gpu/intel-999` 或空串，是 e2e 107 唯一未定性的 flake。
+    // 信号：面包屑丢掉无效实例段（面包屑与地址栏同源于当前路径）。
+    await h.waitFor(win, `(() => {
+      const crumbs = [...document.querySelectorAll('.breadcrumb-chip, .breadcrumb-item')]
+        .map((e) => e.textContent.trim());
+      return crumbs.length > 0 && !crumbs.some((c) => c.includes('intel-999'));
+    })()`, { timeout: 8000 });
     // 读地址栏编辑态 input 值（87d 手法——面包屑态无 input）
     await h.clickEl(win, '.omnibar-trigger');
     await h.waitFor(win, `!!document.querySelector('.omnibar.mode-edit .omnibar-input')`);

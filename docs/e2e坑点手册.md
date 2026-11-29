@@ -158,6 +158,14 @@
   - **harness scrollIntoView 升级（shadow scroller + 焦点校正互搏，e2e 04/15/69 踩坑）**：原生 `el.scrollIntoView` **不滚动 md-dialog shadow 内 `.scroller`**（实测无效）——此前目标行都在视口内无感知；设置内容加高后行落到折叠线下方，真实指针点击坐标落空（04/15 曾全挂）。新实现：手动 `sc.scrollTop` 居中 + 避开吸顶 sticky 区（`.settings-preview-fixed/.theme-color-fixed` 被遮时滚到其下方，注意符号：scrollTop 增加 = 元素顶边减小）+ **几何矩形验证**（`elementFromPoint` 在本环境软件渲染下不可靠：间歇命中 md-dialog 宿主甚至返回空数组，而真实输入却正常——勿用它做验证）循环重滚。**必须先 sleep 500ms 等 Dialog 焦点滚动校正解除武装**（focusin 后 400ms——立即滚动会被校正顶回顶部，与其互搏产生滚动风暴曾致测试挂起 WATCHDOG）。另外：**打开动画未收尾时 cycle 重挂载会重置 scrollTop**、md-dialog 打开聚焦首元素也会把滚动顶回 0——交互前必须 waitDialogAnim；设置对话框内真实指针点击在本环境间歇失效（命中 md-dialog 宿主），低于折叠线的开关改 **js click**（row/switch-area 的 React onClick 同链，md-switch 纯展示化 pointer-events:none 保证语义等价，e2e 04/15 已改）。
 
 
+  - **「页面已切过去」≠「路径已归一」（e2e 107f，本地唯一未定性 flake）**：地址栏手输
+    不存在的实例 `objects://gpu/intel-999` → 应用会**异步**把路径修正为
+    `objects://gpu`（实测 Enter 后约 100 ms）。`行数 === 1` 这类「视图已就位」信号在
+    上一页就成立，**不能**当归一完成信号——过早进编辑态读取会拿到 `enterEdit` 抓到的
+    未修正 `currentPath`（实测读到 `objects://gpu/intel-999` 或空串）。
+    正确姿势：等**面包屑**丢掉无效段（面包屑与地址栏同源于当前路径），再
+    `clickEl('.omnibar-trigger')` 读 input 值。凡是「输入 → 回车 → 归一到另一形态」
+    的断言都要找那个**真正随路径更新的 DOM**，别用视图容器当信号。
 
 
 - harness 有 120s 全局看门狗，任何挂起会强制退出并报 WATCHDOG TIMEOUT。
