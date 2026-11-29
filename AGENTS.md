@@ -32,7 +32,24 @@ No unit-test framework — e2e tests live in `scripts/e2e/` (Electron main-proce
 ## e2e 测试（scripts/e2e/）
 
 - 运行：`pnpm run e2e`（先 build 保证测最新产物）；单跑：`pnpm exec electron scripts/e2e/<name>.test.cjs`。
-- 需要图形会话（本机 Wayland/`DISPLAY=:0` 均可；无头 CI 用 `xvfb-run -a pnpm run e2e`）。
+- 需要图形会话。**无头跑法（不占桌面、不依赖 Xorg、不需 root）**：
+  ```bash
+  mutter --headless --wayland --no-x11 --wayland-display hoshineko-e2e \
+         --virtual-monitor 1920x1080 >/tmp/opencode/mutter.log 2>&1 &
+  export WAYLAND_DISPLAY=hoshineko-e2e
+  pnpm exec electron scripts/e2e/<name>.test.cjs   # 或 pnpm run e2e
+  ```
+  **不要用 Xvfb**（要装包、本质是 X11）与 Electron 自带 `--ozone-platform=headless`
+  （本机 SIGSEGV）。细节与实测证据见 `docs/e2e无头运行与可靠性方案.md`。
+- 无头三坑（`mutter --headless` 实测）：
+  - **虚拟显示器尺寸必须大于窗口默认尺寸**（用 `1920x1080`）：与窗口同为 1400×900 时
+    窗口启动即被判「已最大化」，e2e 15 的「最大化」点击实际是「还原」。
+  - **`minimize()`/`restore()` 之后该窗口 compositor 停止出帧**——`setTimeout` 正常但
+    `requestAnimationFrame`/`ResizeObserver` 永不回调，`react-virtualized-auto-sizer`
+    恒测 0 尺寸、文件列表空白且 resize 不自愈。`h.pumpFrames(win)`
+    （内部 `webContents.capturePage()` + 轮询到 rAF 回调）可踢活；真实桌面无此问题。
+  - **新窗口首屏是「空壳 → 再建标签页」**（约 1.5s），建窗后立即断言会踩空——
+    「首屏就绪」等待在无头下放宽到 20s。
 - 架构：`harness.cjs` 加载真实 `dist/index.html` + 真实 `dist-electron/preload.js`，用 `sendInputEvent` 模拟输入、`executeJavaScript` 断言；**不 import `electron/main.ts`**——harness 里的 scheme 注册、preview 协议、`app:get-startup-path`/`picker:get-config`/`fs:watch-dir` 等是 main.ts 顶层注册的**手工副本**，改 main.ts 时必须同步更新 harness（注释已互相指向）。**例外**：D-Bus 服务后端（portal FileChooser / FileManager1）已抽成 `electron/backends.ts` 共享模块（`registerServiceBackends`）、启动器条目创建抽成 `electron/launcherEntry.ts` 共享模块——main.ts 与 harness 走同一条接线，无手工副本，改坏注册接线 e2e 直接失败（harness 侧仅环境路径不同：沙箱目录 + `HOSHINEKO_E2E_DESKTOP_DIR`/`HOSHINEKO_E2E_APPMENU_DIR`/`HOSHINEKO_E2E_LAUNCHER_EXEC`/`HOSHINEKO_E2E_LAUNCHER_APPIMAGE` 环境变量覆盖）。
 - 已知坑点（写新用例必读）：
   - **不要用「某个类不存在」当视图信号**（v4.0.1000 设置页面化踩中）：设置页不渲染
