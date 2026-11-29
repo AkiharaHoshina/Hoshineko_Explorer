@@ -78,12 +78,17 @@ const h = require('./harness.cjs');
     // 目录属性），再进设置页关闭（立即生效——localStorage 即刻变化），
     // 回文件视图断言面板消失（设置页独占内容区、面板不渲染）
     await h.clickPlace(win, 'home');
+    // 必须等真正的文件视图：设置页不渲染预览面板，旧信号
+    // `!file-preview-panel` 在设置页上恒为真（v4.0.1000 设置页面化后踩中），
+    // 会让下一次「进设置」在旧页面上空转、卡片等不到。
+    await h.waitFor(win, `!!document.querySelector('[data-kb-zone="files"]') && !document.querySelector('.settings-page')`, 8000);
     await h.waitFor(win, `!!document.querySelector('.file-preview-panel')`, 8000);
     await h.openSettingsPage(win, `/文件|Files/`);
     await h.waitFor(win, `!!document.querySelector('.settings-row')`, { timeout: 8000 });
     await toggleRowSwitch(`/文件预览|File preview/`);
     await h.waitFor(win, `localStorage.getItem('settings.filePreview') === 'false'`, 8000);
     await h.clickPlace(win, 'home');
+    await h.waitFor(win, `!!document.querySelector('[data-kb-zone="files"]') && !document.querySelector('.settings-page')`, 8000);
     await h.waitFor(win, `!document.querySelector('.file-preview-panel')`, 8000);
 
     // ── 恢复默认设置：取消不变 / 确认生效 ──

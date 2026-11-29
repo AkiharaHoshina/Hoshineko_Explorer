@@ -68,7 +68,7 @@ const path = require('path');
     const stateDms = path.join(base, 'state', 'dms');
     fs.mkdirSync(stateDms, { recursive: true });
     const img = path.join(base, 'wallpaper.png');
-    fs.writeFileSync(img, Buffer.from(h.PNG_1PX_BASE64, 'base64'));
+    fs.writeFileSync(img, Buffer.from(h.PNG_1PX_OPAQUE_BASE64, 'base64'));
     fs.writeFileSync(path.join(stateDms, 'session.json'),
       JSON.stringify({ wallpaperPath: img, configVersion: 7 }));
 
@@ -99,7 +99,7 @@ const path = require('path');
 
     // ── 5) 副标题对称：谁生效谁显示路径，其余恢复介绍 ──
     const wpPath = path.join(h.tempDir(), 'wallpaper.png');
-    fs.writeFileSync(wpPath, Buffer.from(h.PNG_1PX_BASE64, 'base64'));
+    fs.writeFileSync(wpPath, Buffer.from(h.PNG_1PX_OPAQUE_BASE64, 'base64'));
 
     // 先取「无主题生效」时的介绍文案作为基线
     await setTheme({ kind: 'preset', seed: '#6750A4', presetId: 'purple' });

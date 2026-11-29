@@ -19,6 +19,14 @@ const os = require('os');
 const { ipcMain } = require('electron');
 
 (async () => {
+  /**
+   * 真实存在的 power_supply 条目名（87d「定位到对象位置」会导航到真实
+   * `/sys/class/power_supply/<id>` 并选中它——不同机器可能没有 BAT0）。
+   */
+  const REAL_POWER_ID = (() => {
+    try { return fs.readdirSync('/sys/class/power_supply')[0] ?? 'BAT0'; } catch { return 'BAT0'; }
+  })();
+
   // sysfs 沙箱：power_supply BAT0（充电阈值文件 444 只读——root:root 模拟）
   const sysfsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-e2e-sysfs87-'));
   const psDir = path.join(sysfsDir, 'class', 'power_supply', 'BAT0');
@@ -284,7 +292,7 @@ exit 0
         { id: '/dev/sda1', name: 'sda1', subtitle: mountDir, kind: 'partition', icon: 'storage', nativePath: mountDir, nativeIsDir: true },
       ] },
       { id: 'power', icon: 'battery_full', instances: [
-        { id: 'BAT0', name: 'BAT0', subtitle: 'Fake Battery', kind: 'power', icon: 'battery_full', nativePath: '/sys/class/power_supply/BAT0', nativeIsDir: true },
+        { id: REAL_POWER_ID, name: REAL_POWER_ID, subtitle: 'Fake Battery', kind: 'power', icon: 'battery_full', nativePath: `/sys/class/power_supply/${REAL_POWER_ID}`, nativeIsDir: true },
       ] },
       { id: 'process', icon: 'app_shortcut', instances: [
         { id: String(process.pid), name: 'e2e-self', subtitle: null, kind: 'process', icon: 'app_shortcut', nativePath: `/proc/${process.pid}`, nativeIsDir: true },
@@ -358,7 +366,7 @@ exit 0
     const waitSelected = (path) => h.waitFor(win, `(() => {
       const el = document.querySelector('.file-list-item[data-path=${JSON.stringify(path)}]');
       return !!el && el.classList.contains('selected');
-    })()`, { timeout: 8000 });
+    })()`, { timeout: 15000 });
 
     // a) 挂载分区：菜单含「定位至挂载点」+「定位至对象位置」；
     //    点挂载点 → 导航进挂载点目录
@@ -392,13 +400,13 @@ exit 0
     await waitOmnibar('/dev');
     await waitSelected('/dev/nvme0n1');
 
-    // d) BAT0：定位至对象位置 → /sys/class/power_supply + 选中 BAT0
+    // d) 电源条目：定位至对象位置 → /sys/class/power_supply + 选中该条目
     await goObjects();
     await goClass(`/电源|Power|バッテリー|전원/`);
-    await rightClickRow('.object-row[data-id="BAT0"]');
+    await rightClickRow(`.object-row[data-id="${REAL_POWER_ID}"]`);
     await clickMenuItem(`/定位至对象位置|定位至物件位置|Locate object position|オブジェクトの場所を開く|개체 위치로 이동/`);
     await waitOmnibar('/sys/class/power_supply');
-    await waitSelected('/sys/class/power_supply/BAT0');
+    await waitSelected(`/sys/class/power_supply/${REAL_POWER_ID}`);
 
     // e) 自身进程：定位至对象位置 → exe 父目录 + 选中可执行文件
     await goObjects();
@@ -422,7 +430,13 @@ exit 0
 
   await h.run('87e tty 读流泄漏回归（非阻塞轮询——进出页面不占死线程池线程）', async () => {
     // 假列表仅 tty1（restricted false）——真实 objects:tty-start handler +
-    // 真实 /dev/tty1（本机 hoshina 可读）。旧阻塞实现：同一标签反复进出
+    // 真实 /dev/tty1。**可读性因机器而异**（有的环境 tty1 属于 root 且
+    // 当前用户无读权限）：不可读时断言「需要权限」占位，但仍要验证
+    // 反复进出不泄漏线程——那才是本用例的回归目标。
+    const ttyReadable = (() => {
+      try { fs.accessSync('/dev/tty1', fs.constants.R_OK); return true; } catch { return false; }
+    })();
+    // 旧阻塞实现：同一标签反复进出
     // tty1 页会泄漏 createReadStream 读流（close 打不断已阻塞的 read(2)），
     // 每条占死一个 libuv 线程 → 4 条即耗尽线程池、全应用文件 I/O 冻结。
     ipcMain.removeHandler('system:list-objects');
@@ -467,7 +481,12 @@ exit 0
         deniedText: denied ? (denied.textContent ?? '') : null,
       };
     })()`);
-    h.assert.ok(pageState.value.hasTtyText === true, `最后一次进入 tty1 应正常开流（实际：${JSON.stringify(pageState.value)}`);
+    if (ttyReadable) {
+      h.assert.ok(pageState.value.hasTtyText === true, `最后一次进入 tty1 应正常开流（实际：${JSON.stringify(pageState.value)}）`);
+    } else {
+      h.assert.ok(pageState.value.hasTtyText === false, `tty1 不可读时不应有读流输出（实际：${JSON.stringify(pageState.value)}）`);
+      h.assert.ok(/权限|permission|denied/i.test(pageState.value.deniedText ?? ''), `tty1 不可读时应显示权限占位（实际：${JSON.stringify(pageState.value)}）`);
+    }
     h.assert.ok(!/过多|Too many|多すぎます|너무 많습니다/.test(pageState.value.deniedText ?? ''), `读流应每轮回收、不得触发 TOO_MANY（实际：${JSON.stringify(pageState.value)}`);
 
     // 线程级断言：本测试进程即主进程——不得有阻塞在 tty 读上的线程

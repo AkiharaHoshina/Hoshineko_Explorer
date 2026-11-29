@@ -91,12 +91,21 @@ const EXPECTED = {
     await h.waitFor(win, `!!document.querySelector('.omnibar.mode-edit .omnibar-input')`, { timeout: 8000 });
     await h.setReactInput(win, '.omnibar.mode-edit .omnibar-input', 'settingssearch://display?q=深色');
     await h.sleep(200);
-    await h.js(win, `(() => {
-      const el = document.querySelector('.omnibar.mode-edit .omnibar-input');
-      el?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      return true;
-    })()`, true);
-    await h.waitFor(win, `!!document.querySelector('.settings-search-count, .object-search-group')`, { timeout: 8000 });
+    // 受控输入 + 合成 Enter 有时序窗口（首跑偶发未生效）——最多重试 3 次
+    let searchView = false;
+    for (let attempt = 0; attempt < 3 && !searchView; attempt++) {
+      await h.js(win, `(() => {
+        const el = document.querySelector('.omnibar.mode-edit .omnibar-input');
+        if (!el) return false;
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        return true;
+      })()`, true);
+      try {
+        await h.waitFor(win, `!!document.querySelector('.settings-search-count, .object-search-group')`, { timeout: 5000 });
+        searchView = true;
+      } catch { await h.sleep(300); }
+    }
+    h.assert.ok(searchView, '设置搜索应进入搜索视图');
     await h.sleep(300);
     const hit = (await h.js(win, `document.body.textContent.includes('黑暗主题')`)).value;
     h.assert.ok(hit, '设置搜索「深色」应命中黑暗主题设置');

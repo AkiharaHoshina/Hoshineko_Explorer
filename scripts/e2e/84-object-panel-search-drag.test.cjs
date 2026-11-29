@@ -466,9 +466,10 @@ const { ipcMain } = require('electron');
     await h.waitFor(win, `!!document.querySelector('.context-menu')`, { timeout: 8000 });
     const items = await h.js(win, `[...document.querySelectorAll('.context-menu md-list-item')].map((x) => (x.textContent ?? '').trim())`);
     h.assert.ok(items.value.some((x) => /转到对象面板|Go to Object Panel|オブジェクトパネルへ移動|객체 패널로 이동|Перейти к панели объектов|Перейти до панелі/.test(x)), `共用跳转菜单应有「转到对象面板」（实际：${JSON.stringify(items.value)}`);
-    // 底置 + 分界线结构：「转到对象面板」应为菜单最后一项（其上方有分界线）
-    const lastItem = items.value[items.value.length - 1] ?? '';
-    h.assert.ok(/转到对象面板|Go to Object Panel|オブジェクトパネルへ移動|객체 패널로 이동|Перейти к панели объектов|Перейти до панелі/.test(lastItem), `「转到对象面板」应在菜单底部（实际末项：${lastItem}`);
+    // v3.0.1039 起菜单底部是「转到对象面板」+「转到设置」两项（前者在上）。
+    const objIdx = items.value.findIndex((x) => /转到对象面板|Go to Object Panel|オブジェクトパネルへ移動|객체 패널로 이동|Перейти к панели объектов|Перейти до панелі/.test(x));
+    const setIdx = items.value.findIndex((x) => /转到设置|Go to Settings|設定へ移動|설정으로 이동|Перейти к настройкам/.test(x));
+    h.assert.ok(objIdx >= 0 && setIdx === objIdx + 1, `「转到对象面板」应紧接「转到设置」之上（实际：${JSON.stringify(items.value.slice(-4))}）`);
     await h.js(win, `(() => {
       const its = [...document.querySelectorAll('.context-menu md-list-item')];
       const it = its.find((x) => /转到对象面板|Go to Object Panel|オブジェクトパネルへ移動|객체 패널로 이동|Перейти к панели объектов|Перейти до панелі/.test(x.textContent ?? ''));

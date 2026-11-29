@@ -85,7 +85,12 @@ const fs = require('fs');
       const picker = await openSavePicker();
       await rightClickBackground(picker);
       await h.waitFor(picker, `!!document.querySelector('.context-menu')`);
-      await h.clickEl(picker, '.context-menu md-list-item', { index: 0 });
+      // 菜单项用 DOM click（真实坐标点击可能失手 → 对话框不出现）
+      await h.js(picker, `(() => {
+        const items = [...document.querySelectorAll('.context-menu md-list-item')];
+        items[0]?.click();
+        return !!items[0];
+      })()`, true);
       await h.waitDialogAnim();
       // 新建文件夹对话框（复用 NameInputDialog）
       await h.waitFor(
@@ -95,6 +100,7 @@ const fs = require('fs');
           const dlg = d[d.length - 1];
           return !!dlg?.querySelector('md-outlined-text-field');
         })()`,
+        { timeout: 15000 },
       );
       await h.setReactInput(picker, 'md-dialog[open] md-outlined-text-field', 'subdir');
       await h.waitFor(

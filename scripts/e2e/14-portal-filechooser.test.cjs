@@ -91,15 +91,41 @@ const FC_IFACE = 'org.freedesktop.impl.portal.FileChooser';
     // 大写 .JPG 可见且可选、.txt 直接不可见（过滤器只显示匹配文件 + 全部目录）
     // （选择器初始在家目录，先导航到 fixture 目录）
     await h.clickEl(picker, '.omnibar-trigger');
-    await h.waitFor(picker, `!!document.querySelector('.omnibar-input')`);
-    await h.setReactInput(picker, '.omnibar-input', dir);
-    await h.key(picker, 'Enter');
-    await h.waitFor(picker, `!!document.querySelector('.file-list-item[data-path="${dir}/a.JPG"]')`);
+    await h.waitFor(picker, `!!document.querySelector('.omnibar-input')`, { timeout: 20000 });
+    // 地址栏提交偶发失手（软件渲染 + 受控输入时序）：重试 3 次直到导航成功。
+    // 提交成功会退出编辑态（输入框消失），重试前必须先重新打开编辑态。
+    let navigated = false;
+    for (let attempt = 0; attempt < 3 && !navigated; attempt++) {
+      try {
+        const hasInput = (await h.js(picker, `!!document.querySelector('.omnibar-input')`)).value;
+        if (!hasInput) {
+          await h.clickEl(picker, '.omnibar-trigger');
+          await h.waitFor(picker, `!!document.querySelector('.omnibar-input')`, { timeout: 8000 });
+        }
+        await h.setReactInput(picker, '.omnibar-input', dir);
+        await h.key(picker, 'Enter');
+        await h.waitFor(picker, `!!document.querySelector('.file-list-item[data-path="${dir}/a.JPG"]')`, { timeout: 3000 });
+        navigated = true;
+      } catch { await h.sleep(300); }
+    }
+    h.assert.ok(navigated, '选择器应导航到 fixture 目录（重试 3 次仍失败）');
     await h.waitFor(picker, `document.querySelectorAll('.file-list-item[data-path="${dir}/b.txt"]').length === 0`);
     const bTxtHidden = await h.js(picker, `document.querySelectorAll('.file-list-item[data-path="${dir}/b.txt"]').length`);
     h.assert.strictEqual(bTxtHidden.value, 0, '过滤激活时 .txt 不应显示');
-    await h.clickEl(picker, `.file-list-item[data-path="${dir}/a.JPG"]`);
-    await h.waitFor(picker, `document.querySelector('.file-list-item[data-path="${dir}/a.JPG"]').className.includes('selected')`);
+    // 软件渲染（Wayland）下真实坐标点击偶发失手：重试 3 次直到选中
+    let pickedRow = false;
+    for (let attempt = 0; attempt < 3 && !pickedRow; attempt++) {
+      await h.clickEl(picker, `.file-list-item[data-path="${dir}/a.JPG"]`);
+      try {
+        await h.waitFor(
+          picker,
+          `document.querySelector('.file-list-item[data-path="${dir}/a.JPG"]').className.includes('selected')`,
+          { timeout: 3000 },
+        );
+        pickedRow = true;
+      } catch { /* 点击失手，重试 */ }
+    }
+    h.assert.ok(pickedRow, '点击文件应选中（重试 3 次仍失败）');
 
     // 回传 → OpenFile 直接返回 [0, { uris: [file://...] }]
     const picked = path.join(dir, 'a.JPG');

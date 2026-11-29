@@ -73,11 +73,13 @@ const h = require('./harness.cjs');
     h.assert.strictEqual(win.isMinimized(), false, '平铺 WM 下 minimizeWindow 应 no-op');
 
     // 立即生效（review 26 设置页化）：打开设置 → 主题和显示分类 → 切
+    // **注意**：本页还有「黑暗主题」同款三态开关且共用同一个类名，
+    // 控件定位必须按 data-settings-row 限定到“显示标题栏”行。
     // 标题栏开关 → 立即消失（无对话框「确定」步骤）
     await h.openSettingsPage(win, `/主题和显示|Theme & Display|テーマと表示|테마 및 표시/`);
-    await h.waitFor(win, `!!document.querySelector('.settings-titlebar-switch-area')`, { timeout: 8000 });
+    await h.waitFor(win, `!!document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area')`, { timeout: 8000 });
     await h.js(win, `(() => {
-      const sw = document.querySelector('.settings-titlebar-switch-area');
+      const sw = document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area');
       if (!sw) return false;
       sw.click();
       return true;
@@ -88,7 +90,7 @@ const h = require('./harness.cjs');
 
     // 再切回开启 → 立即恢复显示
     await h.js(win, `(() => {
-      const sw = document.querySelector('.settings-titlebar-switch-area');
+      const sw = document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area');
       if (!sw) return false;
       sw.click();
       return true;
@@ -146,23 +148,25 @@ const h = require('./harness.cjs');
     await h.clickEl(win, '.title-bar-menu-btn');
     await h.waitFor(win, `document.querySelectorAll('.context-menu md-list-item').length === 4`);
 
-    // 「新建窗口」：点击后菜单关闭且创建新窗口（同进程共享后端）
-    await h.clickEl(win, `.context-menu md-list-item`, { index: 0 });
+    // 「新建窗口」：点击后菜单关闭，且经 window:new 发起请求。
+    // harness 的 createNewWindow 是**记录桩**（不真的建窗，建窗路径由
+    // e2e 121 断言），因此这里断言调用记录而不是窗口数量。
+    const beforeNewWindowCalls = h.newWindowCalls.length;
+    // 菜单项用 DOM click：真实坐标点击偶发失手时菜单不会关闭
+    await h.js(win, `(() => {
+      const items = [...document.querySelectorAll('.context-menu md-list-item')];
+      items[0]?.click();
+      return !!items[0];
+    })()`, true);
     await h.waitFor(win, `document.querySelectorAll('.context-menu').length === 0`);
     await (async () => {
       const t0 = Date.now();
       while (Date.now() - t0 < 5000) {
-        if (h.getWindows().length === 2) return;
+        if (h.newWindowCalls.length > beforeNewWindowCalls) return;
         await h.sleep(100);
       }
-      throw new Error('点击「新建窗口」后应创建第二个窗口');
+      throw new Error('点击「新建窗口」应经 window:new 发起请求');
     })();
-    const newWin = h.getWindows().find((w) => w !== win);
-    // 新窗口无启动路径 → 仪表盘（标题异步解析，waitFor 兜底）
-    await h.waitFor(newWin, `!!document.querySelector('.title-bar')`);
-    await h.waitFor(newWin, `document.querySelector('.title-bar-title .marquee-container')?.title === 'Hoshineko Nya~'`);
-    newWin.close();
-    await h.sleep(300);
 
     // 最小化：主进程状态；随后由主进程恢复
     await h.clickEl(win, '.title-bar-controls .title-bar-btn', { index: 0 });
@@ -195,16 +199,16 @@ const h = require('./harness.cjs');
     // js click 走同一 React handler 链）：
     // 退出跟随 + 切换为开（平铺 WM 生效值 = 隐藏，点一次应变为手动开）
     await h.openSettingsPage(win, `/主题和显示|Theme & Display|テーマと表示|테마 및 표시/`);
-    await h.waitFor(win, `!!document.querySelector('.settings-titlebar-switch-area')`, { timeout: 8000 });
-    const followChecked = await h.js(win, `document.querySelector('.settings-titlebar-switch-area')?.getAttribute('aria-checked')`);
+    await h.waitFor(win, `!!document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area')`, { timeout: 8000 });
+    const followChecked = await h.js(win, `document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area')?.getAttribute('aria-checked')`);
     h.assert.strictEqual(followChecked.value, 'false', '跟随系统（平铺隐藏）时开关应显示关');
     await h.js(win, `(() => {
-      const sw = document.querySelector('.settings-titlebar-switch-area');
+      const sw = document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area');
       if (!sw) return false;
       sw.click();
       return true;
     })()`, true);
-    const afterToggle = await h.js(win, `document.querySelector('.settings-titlebar-switch-area')?.getAttribute('aria-checked')`);
+    const afterToggle = await h.js(win, `document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area')?.getAttribute('aria-checked')`);
     h.assert.strictEqual(afterToggle.value, 'true', '跟随模式下点一次开关应退出跟随并切换为开');
     await h.waitFor(win, `document.querySelectorAll('.title-bar').length === 1`);
 

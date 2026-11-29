@@ -33,8 +33,17 @@ const h = require('./harness.cjs');
     // 第二阶段新增进程/传感器/背光/网络/电源类（空类隐藏）：至少 3 张卡
     await h.waitFor(win, `document.querySelectorAll('.object-class-card').length >= 3`, { timeout: 8000 });
     await h.waitFor(win, `!!document.querySelector('.breadcrumb-objects-chip')`);
-    // 根无返回上级按钮
-    h.assert.ok(!(await h.js(win, `!!document.querySelector('[data-kb-zone="topbar-up"]')`)).value, 'objects:// 根不应有返回上级按钮');
+    // 根不可「返回上级」。v3.0.1040 起 topbar-up 分区还可能容纳「撤回」
+    // 按钮（同一分区），因此不能断言分区不存在——按按钮语义断言：
+    // 返回上级键要么不存在、要么置灰。
+    const upButtonState = await h.js(win, `(() => {
+      const zone = document.querySelector('[data-kb-zone="topbar-up"]');
+      if (!zone) return 'absent';
+      const up = [...zone.querySelectorAll('md-icon')].find((i) => i.textContent === 'arrow_upward');
+      if (!up) return 'absent';
+      return up.closest('md-icon-button')?.hasAttribute('disabled') ? 'disabled' : 'enabled';
+    })()`);
+    h.assert.ok(upButtonState.value !== 'enabled', `objects:// 根的返回上级键应不可用（实际 ${upButtonState.value}）`);
 
     // 进入「处理器与内存」类
     await h.js(win, `(() => {

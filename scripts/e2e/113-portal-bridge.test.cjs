@@ -127,6 +127,8 @@ setInterval(() => {}, 1000);
         `回包应原样带回假后端的 URI（实际 ${call.stdout}）`,
       );
       h.assert.ok(call.stdout.includes('uint32 0'), `响应码应为 0（实际 ${call.stdout}）`);
+      // 桥的 stdout 是异步管道：名字已持有不代表日志已读到，等一拍再断言
+      for (let i = 0; i < 40 && !bridgeOut.includes('已持有'); i++) await sleep(50);
       h.assert.ok(bridgeOut.includes('已持有'), `桥应打印持有日志（实际 ${bridgeOut}）`);
 
       // 空闲退出：超时后进程结束且名字释放

@@ -1008,23 +1008,40 @@ async function waitDialogAnim() {
  * 原生 key 派发——与 87d 的 Escape 同手法）。
  */
 async function searchViaOmnibar(win, query) {
-  const inSearch = await js(win, `!!document.querySelector('.omnibar.mode-search .omnibar-input')`);
-  if (!inSearch.value) {
-    await clickEl(win, '.omnibar-trigger');
-    await waitFor(win, `!!document.querySelector('.omnibar-input')`);
-    await clickEl(win, '.omnibar-enter-search');
-    await waitFor(win, `!!document.querySelector('.omnibar.mode-search .omnibar-input')`);
+  // 导航在途时地址栏会被重建（编辑/搜索态元素整体换掉），单次流程可能
+  // 在 setReactInput 时拿不到输入框（103k 实测）。整段最多重试 3 次。
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const inSearch = await js(win, `!!document.querySelector('.omnibar.mode-search .omnibar-input')`);
+      if (!inSearch.value) {
+        const editing = await js(win, `!!document.querySelector('.omnibar.mode-edit .omnibar-input')`);
+        if (!editing.value) {
+          await clickEl(win, '.omnibar-trigger');
+          await waitFor(win, `!!document.querySelector('.omnibar-input')`, { timeout: 8000 });
+        }
+        await clickEl(win, '.omnibar-enter-search');
+        await waitFor(win, `!!document.querySelector('.omnibar.mode-search .omnibar-input')`, { timeout: 8000 });
+      }
+      await setReactInput(win, '.omnibar.mode-search .omnibar-input', query);
+      const dispatched = await js(
+        win,
+        `(() => {
+          const el = document.querySelector('.omnibar.mode-search .omnibar-input');
+          if (!el) return false;
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          return true;
+        })()`,
+        true,
+      );
+      if (dispatched.ok && dispatched.value) return;
+      lastErr = new Error('searchViaOmnibar: 搜索输入框已消失');
+    } catch (e) {
+      lastErr = e;
+    }
+    await sleep(300);
   }
-  await setReactInput(win, '.omnibar.mode-search .omnibar-input', query);
-  await js(
-    win,
-    `(() => {
-      const el = document.querySelector('.omnibar.mode-search .omnibar-input');
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      return true;
-    })()`,
-    true,
-  );
+  throw lastErr ?? new Error('searchViaOmnibar failed');
 }
 
 /**
@@ -1170,6 +1187,17 @@ function makeFileTree(dir, entries) {
 const PNG_1PX_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
+/**
+ * 1x1 **不透明** PNG（#383e58）的 base64。
+ *
+ * 壁纸取色测试必须用它而不是上面的透明 PNG：未安装 `matugen` 时后端会
+ * 回落「位图取种子色」（`extractSeedFromImage`），而它跳过 alpha < 128
+ * 的像素——全透明图会得到 0 个像素 → 取色失败（e2e 117 曾因此在无
+ * matugen 的机器上稳定失败）。
+ */
+const PNG_1PX_OPAQUE_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOwsIsAAAGAAM/5CxW/AAAAAElFTkSuQmCC';
+
 /** 最小合法单页 PDF 字节（PDF 预览测试用） */
 function minimalPdfBytes() {
   const objects = [
@@ -1256,5 +1284,6 @@ module.exports = {
   makeZip,
   minimalPdfBytes,
   PNG_1PX_BASE64,
+  PNG_1PX_OPAQUE_BASE64,
   assert,
 };

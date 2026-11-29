@@ -487,7 +487,8 @@ const h = require('./harness.cjs');
     const cols = (
       await h.js(win, `Math.max(...Array.from(document.querySelectorAll('.grid-row-container')).map((r) => r.querySelectorAll('.file-grid-item').length))`)
     ).value;
-    h.assert.ok(cols >= 5 && cols <= 9, `场景需要 5..9 列（保证 col2 存在且 row3 col2 不越界），实际 ${cols}`);
+    // 只需 col2 与 row3 存在（f(1+3*cols) 在 30 个文件内），不假设窗口宽度
+    h.assert.ok(cols >= 3 && cols <= 9, `场景需要 3..9 列（保证 col2 存在且 row3 col2 不越界），实际 ${cols}`);
 
     const f = (i) => `${dir}/f${String(i).padStart(2, '0')}.txt`;
 
