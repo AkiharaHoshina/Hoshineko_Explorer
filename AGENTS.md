@@ -35,6 +35,7 @@ No unit-test framework — e2e tests live in `scripts/e2e/` (Electron main-proce
 - 运行：`pnpm run e2e`（先 build 保证测最新产物）；单跑：`pnpm exec electron scripts/e2e/<name>.test.cjs`。
 - 单条迭代：`pnpm exec electron scripts/e2e/<file>.test.cjs --only <子串>`（也支持 `HOSHINEKO_E2E_ONLY`）——未命中的 `h.run` 直接跳过。
 - 用例失败会**自动留证据**：截图写到 `${HOSHINEKO_E2E_ARTIFACTS:-/tmp/opencode/artifacts}/`，并按「屏幕状态」快照输出视图/列表条数/AutoSizer/对话框/焦点/路径/rAF 是否流动——先看这两样再决定要不要复现。
+- **服务模式真实建窗不用 root 也能测**（e2e `127-service-picker-injection`）：沙箱 `XDG_CONFIG_HOME` 起真实 `electron . --portal`，直接调 impl 后端（`org.freedesktop.impl.portal.desktop.hoshineko`）的 `FileChooser.OpenFile`，CDP 查选择器渲染——不经过 xdg-desktop-portal 前端、不写系统文件、不需要 pkexec。注意开发模式 app name 来自 package.json `name`（userData = `$XDG_CONFIG_HOME/hoshineko-fm`），配置目录仍是 `HoshinekoFM`，快照要写到真实 userData。
 - **无头跑法（不占桌面、不依赖 Xorg、不需 root）**：
   ```bash
   mutter --headless --wayland --no-x11 --wayland-display hoshineko-e2e \
