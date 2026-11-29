@@ -1,0 +1,532 @@
+/**
+ * 配置存储（v0 步 1）：加载 / 校验 / 原子写 / 两代备份。
+ *
+ * **本模块不改任何 UI 行为**：步 1 没有 IPC、没有调用方，只提供可单测的
+ * store。接线（`config:snapshot` / `config:set` / `config:migrate`）在步 2。
+ *
+ * 文件布局（`dir` 由调用方注入，真实值 = `$XDG_CONFIG_HOME/HoshinekoFM`）：
+ *
+ * ```
+ * <dir>/config.json       设置（38 键）
+ * <dir>/state.json        数据 / 系统状态（5 键：4 个数据键 + prevDefaultFileManager）
+ * <dir>/config.json.bak   上一版；.bak2 上上版
+ * <dir>/config.json.bad-<ts>  校验失败/解析失败时留的证据
+ * ```
+ *
+ * 加载阶梯固定为 `主文件 → .bak → .bak2`，全都没有才算「没有配置」（status
+ * `fresh`）。恢复后立刻回写主文件，并把坏文件另存为 `.bad-<ts>`（不删）。
+ *
+ * 设计文档：`docs/配置存储v0设计.md` §十一 / §十二。
+ */
+
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { cleanupTempFiles, ensurePrivateDir, readJsonFile, writeJsonAtomic } from './config/atomicFile';
+import { CONFIG_KEYS, isConfigKey, validateValue, type ConfigKey, type ConfigPart } from './config/schema';
+
+/** 信封格式版本；结构变化时递增并写迁移 */
+const ENVELOPE_SCHEMA = 1;
+
+/** 目标文件与备份的代数（`.bak` + `.bak2`） */
+const BACKUP_GENERATIONS = 2;
+
+/**
+ * 加载诊断状态。
+ *
+ * - `ok`：从主文件正常加载；
+ * - `repaired`：主文件损坏/缺失，已从 `.bak` / `.bak2` 恢复并回写；
+ * - `fresh`：目录里没有任何配置文件（首次安装或已被手动清空）。
+ */
+export type ConfigStatus = 'ok' | 'repaired' | 'fresh';
+
+/** 对外快照（渲染层首帧读的就是它） */
+export interface ConfigSnapshot {
+  /** 加载诊断 */
+  status: ConfigStatus;
+  /** 单调递增的修订号；两个文件取最大值 */
+  revision: number;
+  /** 只含显式设置过的键（稀疏），不含默认值 */
+  values: Readonly<Record<string, unknown>>;
+  /** 非空表示这份配置由旧存储迁移而来（仅诊断展示，不参与逻辑） */
+  migratedFrom?: 'localstorage';
+}
+
+/** 写入结果 */
+export type ConfigSetResult =
+  | { ok: true; revision: number }
+  | {
+    ok: false;
+    /** 失败类别：未知键 / 非法值 / 修订冲突 / 落盘失败 / 已迁移 */
+    code: 'INVALID_KEY' | 'INVALID_VALUE' | 'REVISION_CONFLICT' | 'WRITE_FAILED' | 'ALREADY_MIGRATED';
+    /** 出错的键（校验类错误才有） */
+    key?: string;
+    /** 错误描述（校验类错误为校验器输出，其余为异常信息） */
+    message?: string;
+    /** 当前快照（`REVISION_CONFLICT` 时供调用方重读后重试） */
+    current?: ConfigSnapshot;
+  };
+
+/** 诊断信息（`config:diagnostics` 的载荷，步 2 才暴露给渲染层） */
+export interface ConfigDiagnostics {
+  /** 配置目录绝对路径 */
+  dir: string;
+  /** 加载诊断状态 */
+  status: ConfigStatus;
+  /** 当前修订号 */
+  revision: number;
+  /** 各文件的键数量（稀疏计数，不含默认值） */
+  keys: { settings: number; state: number };
+  /** 存在的备份文件（按新→旧） */
+  backups: string[];
+  /** 解析失败 / 校验失败而被跳过的文件（含 `.bad-*`） */
+  badFiles: string[];
+  /** 加载时被丢弃的键（未知键或类型非法） */
+  rejectedKeys: string[];
+  /** 缺少 `checksum` 字段的文件（人工编辑过，仍被接受） */
+  checksumMissing: string[];
+  /** 上次落盘失败的异常信息（成功写入后清空） */
+  lastError?: string;
+}
+
+/** 配置存储实例 */
+export interface ConfigStore {
+  /** 当前快照（值已深拷贝并冻结，调用方改不到内部状态） */
+  snapshot(): ConfigSnapshot;
+  /** 该键是否有显式设置的值（≠ 有默认值） */
+  has(key: string): boolean;
+  /**
+   * 读取某个键的显式值。
+   *
+   * @param key - 配置键
+   * @returns 值（深拷贝）；未显式设置时返回 `undefined`（**不**回落默认值）
+   */
+  get<T = unknown>(key: string): T | undefined;
+  /**
+   * 写入一批键（唯一写入口）。
+   *
+   * @param patch - 键值对；未知键/非法值整体拒绝，不产生部分写入
+   * @param expectedRevision - 调用方看到的修订号；不一致返回 `REVISION_CONFLICT`
+   */
+  set(patch: Record<string, unknown>, expectedRevision?: number): ConfigSetResult;
+  /**
+   * 从旧存储迁移（只在没有任何配置文件时生效）。
+   *
+   * @param legacy - 旧 localStorage 里**实际存在且解析成功**的键值对
+   */
+  migrate(legacy: Record<string, unknown>): ConfigSetResult;
+  /** 诊断信息 */
+  diagnostics(): ConfigDiagnostics;
+}
+
+/** 单个文件的内部状态 */
+interface PartState {
+  /** 主文件绝对路径 */
+  file: string;
+  /** 主文件当前是否存在于磁盘（决定「有没有配置」） */
+  exists: boolean;
+  /** 显式设置过的键值（稀疏） */
+  values: Record<string, unknown>;
+  /** 该文件最近一次写入的修订号 */
+  revision: number;
+}
+
+/** 两个文件的固定顺序（决定写入顺序与备份轮转） */
+const PART_ORDER: readonly ConfigPart[] = ['settings', 'state'];
+
+/** 文件名映射 */
+const PART_FILES: Record<ConfigPart, string> = {
+  settings: 'config.json',
+  state: 'state.json',
+};
+
+/**
+ * 规范化 JSON（对象键递归排序、数组保序、无空白），用于计算 checksum。
+ *
+ * @param value - 任意可序列化值
+ * @returns 键有序的新值
+ */
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = canonicalize((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * 计算 `values` 的校验和。
+ *
+ * 只覆盖 `values`，不覆盖 `revision`——否则「只改修订号」也会让内容校验失败。
+ *
+ * @param values - 稀疏键值表
+ * @returns `sha256:<hex>`
+ */
+export function computeChecksum(values: Record<string, unknown>): string {
+  const digest = createHash('sha256').update(JSON.stringify(canonicalize(values))).digest('hex');
+  return `sha256:${digest}`;
+}
+
+/** 信封解析结果 */
+type Envelope =
+  | { ok: true; values: Record<string, unknown>; revision: number; checksumMissing: boolean }
+  | { ok: false };
+
+/**
+ * 解析配置文件信封，并校验结构与 checksum。
+ *
+ * 规则：
+ * - 缺 `checksum` → **接受**（用户手改过），由诊断记录 `checksumMissing`；
+ * - `checksum` 存在但不匹配 → 视为损坏（合法 JSON 但内容被改坏）；
+ * - `schema` / `values` / `revision` 结构非法 → 视为损坏。
+ *
+ * @param raw - `JSON.parse` 的结果
+ */
+function decodeEnvelope(raw: unknown): Envelope {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false };
+  const obj = raw as Record<string, unknown>;
+  if (obj.schema !== ENVELOPE_SCHEMA) return { ok: false };
+  if (typeof obj.revision !== 'number' || !Number.isInteger(obj.revision) || obj.revision < 0) {
+    return { ok: false };
+  }
+  const values = obj.values;
+  if (!values || typeof values !== 'object' || Array.isArray(values)) return { ok: false };
+  const checksum = obj.checksum;
+  if (checksum === undefined) {
+    return {
+      ok: true,
+      values: values as Record<string, unknown>,
+      revision: obj.revision,
+      checksumMissing: true,
+    };
+  }
+  if (typeof checksum !== 'string' || checksum !== computeChecksum(values as Record<string, unknown>)) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    values: values as Record<string, unknown>,
+    revision: obj.revision,
+    checksumMissing: false,
+  };
+}
+
+/**
+ * 构造写入信封。
+ *
+ * @param values - 稀疏键值表
+ * @param revision - 本次修订号
+ */
+function encodeEnvelope(values: Record<string, unknown>, revision: number): Record<string, unknown> {
+  return { schema: ENVELOPE_SCHEMA, revision, checksum: computeChecksum(values), values };
+}
+
+/**
+ * 创建配置存储。
+ *
+ * @param options.dir - 配置目录（不存在则创建，权限 0700）
+ * @param options.now - 时间源（测试注入）；默认 `Date.now`
+ * @returns 存储实例；首次调用任一无副作用方法时才真正读盘
+ */
+export function createConfigStore(options: { dir: string; now?: () => number }): ConfigStore {
+  const { dir } = options;
+  const now = options.now ?? Date.now;
+
+  const parts: Record<ConfigPart, PartState> = {
+    settings: { file: path.join(dir, PART_FILES.settings), exists: false, values: {}, revision: 0 },
+    state: { file: path.join(dir, PART_FILES.state), exists: false, values: {}, revision: 0 },
+  };
+
+  let loaded = false;
+  let repaired = false;
+  let migratedFrom: 'localstorage' | undefined;
+  const badFiles: string[] = [];
+  const rejectedKeys = new Set<string>();
+  const checksumMissing: string[] = [];
+  let lastError: string | undefined;
+
+  /**
+   * 读取单个文件，按 `主文件 → .bak → .bak2` 的顺序回落。
+   *
+   * @param part - 目标文件状态（原地更新）
+   */
+  function loadPart(part: PartState): void {
+    const candidates: Array<{ file: string; main: boolean }> = [
+      { file: part.file, main: true },
+      { file: `${part.file}.bak`, main: false },
+      { file: `${part.file}.bak2`, main: false },
+    ];
+
+    for (const candidate of candidates) {
+      const read = readJsonFile(candidate.file);
+      if (!read.ok) {
+        if (read.reason !== 'missing') {
+          badFiles.push(candidate.file);
+          if (candidate.main) quarantine(part.file);
+        }
+        continue;
+      }
+      const envelope = decodeEnvelope(read.value);
+      if (!envelope.ok) {
+        badFiles.push(candidate.file);
+        if (candidate.main) quarantine(part.file);
+        continue;
+      }
+      if (candidate.main && envelope.checksumMissing) checksumMissing.push(candidate.file);
+
+      const values = sanitize(envelope.values);
+      if (!candidate.main) {
+        repaired = true;
+        try {
+          // 用备份内容修复主文件：不再轮转，避免把坏文件推回 .bak
+          writeJsonAtomic(part.file, encodeEnvelope(values, envelope.revision), { backups: 0 });
+        } catch (error) {
+          lastError = `恢复 ${part.file} 失败：${String(error)}`;
+        }
+      }
+      part.values = values;
+      part.revision = envelope.revision;
+      part.exists = true;
+      return;
+    }
+
+    part.exists = false;
+  }
+
+  /**
+   * 逐键校验：未知键/非法值丢弃并记账。
+   *
+   * 与快照 sanitize「任一字段非法整体丢弃」**故意相反**——配置是用户数据，
+   * 丢一个键好过丢全部；只有 checksum 不匹配才算整份损坏。
+   *
+   * @param raw - 文件里的原始键值表
+   * @returns 只含合法键的新表
+   */
+  function sanitize(raw: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (!isConfigKey(key)) {
+        rejectedKeys.add(key);
+        continue;
+      }
+      if (validateValue(key, value) !== null) {
+        rejectedKeys.add(key);
+        continue;
+      }
+      out[key] = value;
+    }
+    return out;
+  }
+
+  /**
+   * 把损坏的主文件另存为 `.bad-<ts>`（**不删原文件**，用户可能手改过）。
+   *
+   * @param file - 主文件路径
+   */
+  function quarantine(file: string): void {
+    try {
+      if (!fs.existsSync(file)) return;
+      const target = `${file}.bad-${now()}`;
+      fs.copyFileSync(file, target);
+      badFiles.push(target);
+    } catch (error) {
+      lastError = `备份损坏文件失败：${String(error)}`;
+    }
+  }
+
+  /** 首次访问时加载两个文件 */
+  function ensureLoaded(): void {
+    if (loaded) return;
+    ensurePrivateDir(dir);
+    cleanupTempFiles(dir);
+    for (const part of PART_ORDER) loadPart(parts[part]);
+    loaded = true;
+  }
+
+  /** 当前全局修订号（两文件取最大值） */
+  function currentRevision(): number {
+    return Math.max(parts.settings.revision, parts.state.revision);
+  }
+
+  /** 计算加载状态 */
+  function currentStatus(): ConfigStatus {
+    if (repaired) return 'repaired';
+    if (!parts.settings.exists && !parts.state.exists) return 'fresh';
+    return 'ok';
+  }
+
+  /** 合并两个文件的稀疏值（state 在后，键不重叠，顺序仅决定输出稳定性） */
+  function mergedValues(): Record<string, unknown> {
+    return { ...parts.settings.values, ...parts.state.values };
+  }
+
+  /**
+   * 校验一批写入：未知键 / 非法值立刻返回（不产生任何部分写入）。
+   *
+   * @param patch - 待写入键值对
+   */
+  function validatePatch(patch: Record<string, unknown>): ConfigSetResult | null {
+    for (const [key, value] of Object.entries(patch)) {
+      if (!isConfigKey(key)) return { ok: false, code: 'INVALID_KEY', key };
+      const message = validateValue(key, value);
+      if (message !== null) return { ok: false, code: 'INVALID_VALUE', key, message };
+    }
+    return null;
+  }
+
+  /** 当前快照（值深拷贝并冻结） */
+  function snapshot(): ConfigSnapshot {
+    ensureLoaded();
+    const values = mergedValues();
+    const result: ConfigSnapshot = {
+      status: currentStatus(),
+      revision: currentRevision(),
+      values: Object.freeze(structuredClone(values)),
+    };
+    if (migratedFrom) result.migratedFrom = migratedFrom;
+    return result;
+  }
+
+  /**
+   * 写入一批键（唯一写入口）。
+   *
+   * @param patch - 键值对
+   * @param expectedRevision - 调用方看到的修订号
+   */
+  function set(patch: Record<string, unknown>, expectedRevision?: number): ConfigSetResult {
+    ensureLoaded();
+    const invalid = validatePatch(patch);
+    if (invalid) return invalid;
+
+    if (expectedRevision !== undefined && expectedRevision !== currentRevision()) {
+      return { ok: false, code: 'REVISION_CONFLICT', current: snapshot() };
+    }
+
+    // 按归属文件分组：一次 patch 可能同时触及两个文件
+    const grouped: Record<ConfigPart, Record<string, unknown>> = { settings: {}, state: {} };
+    for (const [key, value] of Object.entries(patch)) {
+      const part = CONFIG_KEYS[key as ConfigKey].part;
+      grouped[part][key] = value;
+    }
+    const touched = PART_ORDER.filter((part) => Object.keys(grouped[part]).length > 0);
+    if (touched.length === 0) return { ok: true, revision: currentRevision() };
+
+    const nextRevision = currentRevision() + 1;
+    const previous = new Map<ConfigPart, PartState>();
+    for (const part of touched) {
+      previous.set(part, { ...parts[part], values: { ...parts[part].values } });
+    }
+
+    try {
+      for (const part of touched) {
+        const values = { ...parts[part].values, ...grouped[part] };
+        writeJsonAtomic(parts[part].file, encodeEnvelope(values, nextRevision), {
+          backups: BACKUP_GENERATIONS,
+        });
+        parts[part].values = values;
+        parts[part].revision = nextRevision;
+        parts[part].exists = true;
+      }
+    } catch (error) {
+      lastError = String(error);
+      // 跨文件写入无法做到真正的事务：已落盘的部分回滚到写前内容（尽力而为）
+      for (const part of touched) {
+        const before = previous.get(part);
+        if (!before) continue;
+        try {
+          if (before.exists) {
+            writeJsonAtomic(parts[part].file, encodeEnvelope(before.values, before.revision), { backups: 0 });
+          } else {
+            fs.rmSync(parts[part].file, { force: true });
+          }
+        } catch {
+          // 回滚也失败：保留 lastError，下次启动会从备份恢复
+        }
+        parts[part].values = before.values;
+        parts[part].revision = before.revision;
+        parts[part].exists = before.exists;
+      }
+      return { ok: false, code: 'WRITE_FAILED', message: lastError };
+    }
+
+    lastError = undefined;
+    return { ok: true, revision: nextRevision };
+  }
+
+  /**
+   * 从旧存储迁移（只在没有任何配置文件时生效）。
+   *
+   * @param legacy - 旧 localStorage 里实际存在且解析成功的键值对
+   */
+  function migrate(legacy: Record<string, unknown>): ConfigSetResult {
+    ensureLoaded();
+    if (parts.settings.exists || parts.state.exists) {
+      return { ok: false, code: 'ALREADY_MIGRATED', current: snapshot() };
+    }
+
+    const clean: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(legacy)) {
+      if (!isConfigKey(key) || validateValue(key, value) !== null) {
+        rejectedKeys.add(key);
+        continue;
+      }
+      clean[key] = value;
+    }
+    // 旧存储里没有任何可迁移的键：保持 fresh，不写空文件
+    if (Object.keys(clean).length === 0) return { ok: true, revision: currentRevision() };
+
+    const result = set(clean);
+    if (result.ok) migratedFrom = 'localstorage';
+    return result;
+  }
+
+  /** 诊断信息 */
+  function diagnostics(): ConfigDiagnostics {
+    ensureLoaded();
+    const backups: string[] = [];
+    for (const generation of ['.bak', '.bak2']) {
+      for (const part of PART_ORDER) {
+        const file = `${parts[part].file}${generation}`;
+        if (fs.existsSync(file)) backups.push(file);
+      }
+    }
+    const result: ConfigDiagnostics = {
+      dir,
+      status: currentStatus(),
+      revision: currentRevision(),
+      keys: {
+        settings: Object.keys(parts.settings.values).length,
+        state: Object.keys(parts.state.values).length,
+      },
+      backups,
+      badFiles: [...new Set(badFiles)],
+      rejectedKeys: [...rejectedKeys],
+      checksumMissing: [...checksumMissing],
+    };
+    if (lastError) result.lastError = lastError;
+    return result;
+  }
+
+  return {
+    snapshot,
+    has(key: string): boolean {
+      ensureLoaded();
+      if (!isConfigKey(key)) return false;
+      return key in mergedValues();
+    },
+    get<T = unknown>(key: string): T | undefined {
+      ensureLoaded();
+      if (!isConfigKey(key)) return undefined;
+      const values = mergedValues();
+      if (!(key in values)) return undefined;
+      return structuredClone(values[key]) as T;
+    },
+    set,
+    migrate,
+    diagnostics,
+  };
+}
