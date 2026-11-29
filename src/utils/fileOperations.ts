@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { syncGet } from '../config/bootstrap';
 import type { IFile } from '../types/files';
 import { FileSystemService } from '../services/FileSystemService';
 import { formatSize } from '../components/FileList/utils';
@@ -278,8 +279,8 @@ export async function trashFiles(
 export async function computeDeleteTotalSize(paths: string[]): Promise<number | null> {
   // 目录大小计算开关：关闭时不遍历目录
   try {
-    const stored = localStorage.getItem('settings.calculateDirSize');
-    if (stored !== null && JSON.parse(stored) === false) return null;
+    // 配置优先、旧 localStorage 兜底；默认开启（与 schema 一致）
+    if (syncGet<boolean>('settings.calculateDirSize', true) === false) return null;
   } catch {
     // 读取失败按开启处理
   }

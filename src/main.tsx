@@ -1,3 +1,6 @@
+// 必须排在所有 import 之前：i18n 在模块求值阶段就会读 `settings.locale`，
+// bootstrap 提供同步读取出口（见 src/config/bootstrap.ts）。
+import { syncGet } from './config/bootstrap'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
@@ -19,9 +22,8 @@ import { MIN_UI_SCALE, MAX_UI_SCALE } from './hooks/useUiZoom'
  */
 function applyInitialUiZoom() {
   try {
-    const raw = localStorage.getItem('settings.uiScale');
-    if (!raw) return;
-    const pct = JSON.parse(raw);
+    // 配置优先、旧 localStorage 兜底；默认 100 与 schema 一致
+    const pct = syncGet<number>('settings.uiScale', 100);
     if (typeof pct !== 'number' || !Number.isFinite(pct)) return;
     const clamped = Math.min(MAX_UI_SCALE, Math.max(MIN_UI_SCALE, pct));
     void window.electron?.setUiZoom(clamped / 100);

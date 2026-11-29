@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState, useEffect, useCallback } from 'react';
+import { syncGet } from '../config/bootstrap';
 
 interface LocaleModule {
   default: Record<string, any>;
@@ -58,11 +59,24 @@ function parseStoredLocale(stored: string | null): Locale | null {
   return null;
 }
 
+/**
+ * 把「已解析的值」归一成合法 Locale（配置快照里是真正的值，不是 JSON 文本）。
+ *
+ * @param value - 快照值 / 旧存储值
+ * @returns 合法 Locale；非法时 `null`
+ */
+function parseStoredLocaleValue(value: unknown): Locale | null {
+  if (value === 'auto') return 'auto';
+  if (typeof value === 'string' && langs[value]) return value as Locale;
+  return null;
+}
+
 function detectLocale(): Locale {
   try {
-    const stored = parseStoredLocale(localStorage.getItem('settings.locale'));
+    // 配置优先、旧 localStorage 兜底（bootstrap 内部决定走哪条）
+    const stored = parseStoredLocaleValue(syncGet<string>('settings.locale', 'auto'));
     if (stored) return stored;
-  } catch { /* localStorage not available */ }
+  } catch { /* 读取失败按 auto */ }
   return 'auto';
 }
 

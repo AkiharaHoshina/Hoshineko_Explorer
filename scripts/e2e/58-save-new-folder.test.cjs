@@ -130,7 +130,13 @@ const fs = require('fs');
       const picker = await openSavePicker();
       await rightClickBackground(picker);
       await h.waitFor(picker, `!!document.querySelector('.context-menu')`);
-      await h.clickEl(picker, '.context-menu md-list-item', { index: 0 });
+      // 与第 2 段一致：菜单项用 DOM click。真实坐标点击在软件渲染下会偶发
+      // 失手（menu 已出现但对话框不弹），本套曾在全量里因此重试才过。
+      await h.js(picker, `(() => {
+        const items = [...document.querySelectorAll('.context-menu md-list-item')];
+        items[0]?.click();
+        return !!items[0];
+      })()`, true);
       await h.waitDialogAnim();
       await h.waitFor(
         picker,

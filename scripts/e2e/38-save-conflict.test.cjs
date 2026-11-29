@@ -54,9 +54,17 @@ const FC_IFACE = 'org.freedesktop.impl.portal.FileChooser';
         },
       );
       let picker = null;
+      // 按「本次新建的窗口」定位，而不是「除主窗口外的第一个」：上一段的
+      // 选择器关闭是异步的，可能还没从窗口集合里移除——拿它会得到一个正在
+      // 销毁的 webContents（全量里 38 偶发超时、失败快照为 null 即此因）。
+      const existing = new Set(
+        h.getWindows().filter((w) => w !== win).map((w) => w.id),
+      );
       const start = Date.now();
       while (Date.now() - start < 10000) {
-        const wins = h.getWindows().filter((w) => w !== win);
+        const wins = h.getWindows().filter(
+          (w) => w !== win && !w.isDestroyed() && !existing.has(w.id),
+        );
         if (wins.length > 0) { picker = wins[0]; break; }
         await h.sleep(100);
       }
@@ -67,6 +75,14 @@ const FC_IFACE = 'org.freedesktop.impl.portal.FileChooser';
         const el = document.querySelector('md-outlined-text-field.picker-filter-select');
         const input = el?.shadowRoot?.querySelector('input');
         return !!input && input.value === ${JSON.stringify(name)};
+      })()`, 8000);
+      // 文件名就绪 ≠ 目录列表就绪：冲突判定用的是已加载的条目列表，
+      // 列表为空时会直接落盘并关窗（表现为「不弹冲突框、快照为 null」）。
+      // 必须等同名条目真正渲染出来再点确定。
+      await h.waitFor(picker, `(() => {
+        const target = '/' + ${JSON.stringify(name)};
+        return [...document.querySelectorAll('.file-list-item')]
+          .some((el) => (el.dataset.path || '').endsWith(target));
       })()`, 8000);
       return { picker, savePromise };
     };
