@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { clearRuntimeValue, setRuntimeValue, syncGet } from '../config/bootstrap';
-import { mirrorConfigValue, persistConfig } from '../config/write';
+import { persistConfig } from '../config/write';
 
 /**
  * 偏好读取 hook：**配置优先、旧 localStorage 兜底**（配置存储 v0 步 4/5）。
@@ -11,13 +11,15 @@ import { mirrorConfigValue, persistConfig } from '../config/write';
  * 键读配置，其余仍读自己的旧存储（选择器的会话级覆盖）。
  *
  * 写：v0 步 5 起交给 `persistConfig()`——主进程是唯一写者（`config:set`，
- * 200 ms 合并），旧 localStorage 只作为**影子副本**继续写（读取不看它）。
- * 服务模式 / 迁移失败时 `persistConfig` 自动退回只写旧存储。
+ * 200 ms 合并）。v0 步 6e 起 GUI 模式不再写旧 localStorage（影子副本已
+ * 退休）；服务模式 / 非 Electron / 迁移失败时才退回只写旧存储。
  *
  * 两个变更通道：
- * - `config:changed`：主进程写入成功后广播（主要通道，同窗口重复实例也能同步）；
- * - `storage` 事件：其他窗口写影子副本触发——**只更新本地状态、不回写配置**
- *   （见下方注释：回写会让旧回声覆盖新值）。配置未接管时它仍是数据来源。
+ * - `config:changed`：主进程写入成功后广播（**GUI 模式的唯一实时通道**，
+ *   同窗口重复实例也能同步）；
+ * - `storage` 事件：服务模式 / 非 Electron 下旧存储仍是落点，其他窗口写入
+ *   时用它同步——**只更新本地状态、不回写配置**（见下方注释：回写会让旧回声
+ *   覆盖新值）。
  *
  * @param key - 配置键（同时是旧 localStorage 的键名）
  * @param defaultValue - 键未设置时的默认值（须与 `electron/config/schema.ts` 一致）
@@ -64,13 +66,14 @@ export const useLocalStorage = <T>(key: string, defaultValue: T): [T, (value: T 
     persistConfig(key, value);
   }, [key, value]);
 
-  // 多窗口同步（旧存储是**影子副本**）。
+  // 多窗口同步（服务模式 / 非 Electron：旧存储是落点）。
   //
-  // 关键：storage 事件不能再写回配置。配置广播 (`config:changed`) 会顺带把新值
-  // 写进影子副本，影子副本又在其他窗口触发 storage 事件——若那个窗口把它当成
-  // 用户改动再 `config:set` 回去，一条晚到的**旧回声**就能把刚写入的新值覆盖掉
-  // （e2e 94d 实测：刚固定的搜索项在点它之前就消失）。旧存储只在配置未接管时
-  // 才是数据源，因此这里只更新本地状态、不触发持久化。
+  // GUI 模式（配置可写）不经过这里：写入只走 config:set，主进程广播
+  // `config:changed` 覆盖所有窗口。
+  //
+  // 关键：storage 事件也不能写回配置。旧存储只在配置未接管时才是数据源，
+  // 若把它当成用户改动再 `config:set` 回去，一条晚到的**旧回声**就能把刚
+  // 写入的新值覆盖掉（e2e 94d 实测：刚固定的搜索项在点它之前就消失）。
   //
   // 同值直接跳过：否则「状态没变也置 fromRemoteRef」会把下一次真正的本地写入吞掉。
   useEffect(() => {
@@ -99,9 +102,6 @@ export const useLocalStorage = <T>(key: string, defaultValue: T): [T, (value: T 
       const next = (change.removed ? defaultRef.current : change.value) as T;
       if (change.removed) clearRuntimeValue(key);
       else setRuntimeValue(key, next);
-      // 影子副本跟随广播（回滚与持久化断言依赖它），但不再写回配置——
-      // 恢复默认若把默认值写回文件，「缺键 = 从未修改」的稀疏契约就失效了
-      mirrorConfigValue(key, next);
       if (Object.is(next, valueRef.current)) return;
       fromRemoteRef.current = true;
       setValue(next);

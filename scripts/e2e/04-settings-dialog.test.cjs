@@ -24,8 +24,8 @@ const h = require('./harness.cjs');
     await h.openSettingsPage(win, `/文件|Files/`);
     await h.waitFor(win, `!!document.querySelector('.settings-preview-fixed')`, { timeout: 8000 });
 
-    // 立即生效：实心图标开关（外观区）点击即写持久化键（无草稿/确定步骤）
-    const before = await h.js(win, `localStorage.getItem('settings.filledIcons')`);
+    // 立即生效：实心图标开关（外观区）点击即写配置（无草稿/确定步骤）
+    const before = h.getConfig('settings.filledIcons');
     await h.js(win, `(() => {
       const rows = [...document.querySelectorAll('.settings-row')];
       const row = rows.find((r) => /实心图标|Filled icons/.test(r.textContent ?? ''));
@@ -33,7 +33,12 @@ const h = require('./harness.cjs');
       row.click();
       return true;
     })()`, true);
-    await h.waitFor(win, `localStorage.getItem('settings.filledIcons') !== ${JSON.stringify(before.value)}`);
+    await h.waitForConfigWhere(
+      'settings.filledIcons',
+      (v) => v !== before,
+      5000,
+      '实心图标应立即写入配置',
+    );
 
     // 切换后开关已选中（无对话框「确定」步骤）
     const toggled = await h.js(win, `(() => {

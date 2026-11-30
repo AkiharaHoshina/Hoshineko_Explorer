@@ -31,9 +31,7 @@ const h = require('./harness.cjs');
       { name: 'FolderA', path: `${dir}/FolderA`, isDir: true },
       { name: 'FolderB', path: `${dir}/FolderB`, isDir: true },
     ];
-    await h.js(win, `localStorage.setItem('sidebar.pinned', ${JSON.stringify(
-      JSON.stringify(pins),
-    )}); location.reload(); true`);
+    h.setConfig({ 'sidebar.pinned': pins });
     await h.waitFor(win, `document.querySelectorAll('.sidebar-item[draggable="true"]').length === 2`);
     await h.waitFor(win, `[...document.querySelectorAll('.file-list-item')].some(el => (el.dataset.path || '').endsWith('FolderC'))`);
 
@@ -93,7 +91,6 @@ const h = require('./harness.cjs');
       await sleep(120);
       source.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
       await sleep(80);
-      out.pinnedOrder = JSON.parse(localStorage.getItem('sidebar.pinned')).map((p) => p.name);
       return out;
     })()`);
 
@@ -101,8 +98,14 @@ const h = require('./harness.cjs');
     h.assert.strictEqual(v.tabDragOver, false, '拖拽固定项经过标签页不得高亮');
     h.assert.strictEqual(v.breadcrumbDragOver, false, '拖拽固定项经过地址栏胶囊不得高亮');
     h.assert.strictEqual(v.folderDragOver, false, '拖拽固定项经过文件区文件夹条目不得高亮');
+    const ordered = await h.waitForConfigWhere(
+      'sidebar.pinned',
+      (pins) => (pins ?? []).map((p) => p.name).join('|') === 'FolderB|FolderA',
+      5000,
+      '排序拖拽应完成换序',
+    );
     h.assert.deepStrictEqual(
-      v.pinnedOrder,
+      ordered.map((p) => p.name),
       ['FolderB', 'FolderA'],
       '排序拖拽本身仍应完成换序（守卫不得破坏排序链路）',
     );

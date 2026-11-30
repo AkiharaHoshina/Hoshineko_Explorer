@@ -664,8 +664,9 @@ function flushConfigWrites(): ConfigSetResult {
 /**
  * 配置写入（唯一写入口）。
  *
- * 渲染层的 `useLocalStorage` 在 v0 步 5 起改走这里；旧 localStorage 只作为
- * 影子副本继续写（回滚与既有测试依赖），**读取不看它**。
+ * 渲染层的 `useLocalStorage` 在 v0 步 5 起改走这里。v0 步 6e 起 GUI 模式
+ * **不再写旧 localStorage**（影子副本已退休）；旧存储只服务模式 / 浏览器
+ * 开发态 / 迁移失败的写入，读取也只在配置未接管时（`fresh`）才回落它。
  *
  * 无 `expectedRevision` 的写入进 200 ms 合并队列（拖动改宽度、连续开关这种
  * 高频场景只落盘一次）；带 CAS 的写入立即执行，避免版本语义被合并推迟。

@@ -37,6 +37,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const assert = require('assert');
+const util = require('util');
 const { execFileSync, spawnSync } = require('child_process');
 const { createReadStream } = require('fs');
 const { Readable } = require('stream');
@@ -1496,6 +1497,88 @@ function makeZip(zipPath, entries) {
   return zipPath;
 }
 
+/**
+ * 读取配置键的显式值（v0 步 6e 起配置是 e2e 的权威数据源）。
+ *
+ * @param {string} key - 配置键（`settings.*` / `sidebar.*` / `dashboard.*`）
+ * @returns {unknown} 值；键未显式设置时 `undefined`（不回落 schema 默认值）
+ */
+function getConfig(key) {
+  if (!harnessConfigStore) throw new Error('getConfig 必须在 setupApp() 之后调用');
+  return harnessConfigStore.get(key);
+}
+
+/**
+ * 轮询等待配置键达到期望值（深比较）。
+ *
+ * 取代旧「等 `localStorage.getItem(...)` 变化」断言：GUI 模式（v0 步 6e）
+ * 不再写旧存储，写入只落主进程 `config.json` / `state.json`。
+ *
+ * @param {string} key - 配置键
+ * @param {unknown} expected - 期望值（深比较）
+ * @param {number} [timeout=5000] - 超时（ms）
+ * @param {string} [label] - 失败信息里的可读名称
+ * @returns {Promise<unknown>} 命中的值
+ */
+async function waitForConfig(key, expected, timeout = 5000, label = key) {
+  const start = Date.now();
+  let last;
+  while (Date.now() - start < timeout) {
+    last = getConfig(key);
+    if (util.isDeepStrictEqual(last, expected)) return last;
+    await sleep(50);
+  }
+  throw new Error(
+    `等待超时（配置 ${label} 应为 ${JSON.stringify(expected)}，实际 ${JSON.stringify(last)}）`,
+  );
+}
+
+/**
+ * 轮询等待一批配置键全部达到期望值（深比较）。
+ *
+ * `expected` 里把值写成 `undefined` 表示「该键不再存在于配置中」——用于
+ * 恢复默认（稀疏契约：删键而不是写默认值）的断言。
+ *
+ * @param {Record<string, unknown>} expected - 键值对（值可为 `undefined`）
+ * @param {number} [timeout=5000] - 超时（ms）
+ */
+async function waitForConfigs(expected, timeout = 5000) {
+  const entries = Object.entries(expected);
+  const start = Date.now();
+  let diff = [];
+  while (Date.now() - start < timeout) {
+    diff = entries.filter(([key, value]) => !util.isDeepStrictEqual(getConfig(key), value));
+    if (diff.length === 0) return;
+    await sleep(50);
+  }
+  const detail = diff
+    .map(([key, value]) => `${key} 应为 ${JSON.stringify(value)}、实际 ${JSON.stringify(getConfig(key))}`)
+    .join('；');
+  throw new Error(`等待超时（配置未达期望：${detail}）`);
+}
+
+/**
+ * 轮询等待配置键满足谓词（用于「值不是固定常量」的断言，如排序组合）。
+ *
+ * @param {string} key - 配置键
+ * @param {(value: unknown) => boolean} predicate - 判定函数
+ * @param {number} [timeout=5000] - 超时（ms）
+ * @param {string} [label] - 失败信息里的可读名称
+ * @returns {Promise<unknown>} 命中的值
+ */
+async function waitForConfigWhere(key, predicate, timeout = 5000, label = key) {
+  const start = Date.now();
+  let last;
+  while (Date.now() - start < timeout) {
+    last = getConfig(key);
+    if (predicate(last)) return last;
+    await sleep(50);
+  }
+  throw new Error(
+    `等待超时（配置 ${label} 不满足条件，实际 ${JSON.stringify(last)}）`,
+  );
+}
+
 module.exports = {
   ROOT,
   DIST,
@@ -1511,7 +1594,8 @@ module.exports = {
   setupApp,
   /**
    * 直接写入配置（走 schema 校验 + 广播），用于「模拟上次会话的设置」。
-   * 取代「写 localStorage 再 reload」：配置才是权威源，旧存储只是影子副本。
+   * 取代「写 localStorage 再 reload」：配置才是权威源（v0 步 6e 起旧存储
+   * 影子副本已退休，GUI 模式不再写它）。
    *
    * @param {Record<string, unknown>} patch - 键值对
    */
@@ -1522,6 +1606,38 @@ module.exports = {
    * @param {string[]} keys - 配置键
    */
   unsetConfig: (keys) => unsetConfigImpl(keys),
+  /**
+   * 读取配置键的显式值（配置是 e2e 的权威数据源；旧存储影子副本已退休）。
+   *
+   * @param {string} key - 配置键
+   * @returns {unknown} 值；未显式设置时 `undefined`
+   */
+  getConfig,
+  /**
+   * 轮询等待配置键达到期望值（深比较）。
+   *
+   * @param {string} key - 配置键
+   * @param {unknown} expected - 期望值
+   * @param {number} [timeout] - 超时（ms）
+   * @param {string} [label] - 失败信息里的可读名称
+   */
+  waitForConfig,
+  /**
+   * 轮询等待一批配置键全部达到期望值（`undefined` = 键不存在）。
+   *
+   * @param {Record<string, unknown>} expected - 键值对
+   * @param {number} [timeout] - 超时（ms）
+   */
+  waitForConfigs,
+  /**
+   * 轮询等待配置键满足谓词。
+   *
+   * @param {string} key - 配置键
+   * @param {(value: unknown) => boolean} predicate - 判定函数
+   * @param {number} [timeout] - 超时（ms）
+   * @param {string} [label] - 失败信息里的可读名称
+   */
+  waitForConfigWhere,
   createTestWindow,
   setPickerConfigInjection,
   setRestrictedConfigSnapshot,

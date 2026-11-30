@@ -19,39 +19,35 @@ const h = require('./harness.cjs');
     const dir = h.tempDir();
     h.makeFileTree(dir, { 'a.txt': 'x' });
 
-    // ── 主窗口：预置一批非默认设置（模拟老用户）──
-    const win = await h.createTestWindow({ argv: ['electron', dir] });
-    await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
-    await h.js(win, `(() => {
-      const set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
-      set('settings.showHiddenFiles', false);
-      set('settings.viewMode', 'grid');
-      set('settings.iconSize', 128);
-      set('settings.filledIcons', true);
-      set('settings.darkMode', true);
-      set('settings.titleBar', true);
-      set('settings.showFullPathTitle', true);
-      set('settings.marqueeEnabled', true);
-      set('settings.searchGroupByDir', false);
-      set('settings.showHomeStorageUsage', true);
-      set('settings.filePreview', true);
-      set('settings.calculateDirSize', false);
-      set('settings.uiScale', 150);
-      set('settings.locale', 'en-US');
-      set('settings.newTabPath', ${JSON.stringify(dir)});
-      set('settings.showDashboard', false);
-      set('settings.showObjects', false);
-      set('settings.showTerminalPlace', false);
+    // ── 主窗口：预置一批非默认设置（模拟老用户；配置是权威源）──
+    h.setConfig({
+      'settings.showHiddenFiles': false,
+      'settings.viewMode': 'grid',
+      'settings.iconSize': 128,
+      'settings.filledIcons': true,
+      'settings.darkMode': true,
+      'settings.titleBar': true,
+      'settings.showFullPathTitle': true,
+      'settings.marqueeEnabled': true,
+      'settings.searchGroupByDir': false,
+      'settings.showHomeStorageUsage': true,
+      'settings.filePreview': true,
+      'settings.calculateDirSize': false,
+      'settings.uiScale': 150,
+      'settings.locale': 'en-US',
+      'settings.newTabPath': dir,
+      'settings.showDashboard': false,
+      'settings.showObjects': false,
+      'settings.showTerminalPlace': false,
       // 排序/分组与预览宽度：恢复默认也应重置（曾漏项，见现状文档 §2.4）
-      set('settings.sortBy', 'size');
-      set('settings.sortOrder', 'desc');
-      set('settings.groupingEnabled', false);
-      set('settings.previewWidth', 50);
+      'settings.sortBy': 'size',
+      'settings.sortOrder': 'desc',
+      'settings.groupingEnabled': false,
+      'settings.previewWidth': 50,
       // 数据键（state）：恢复默认**不得**清空
-      set('dashboard.recent', [{ path: '/tmp/keep-me', name: 'keep-me', isDirectory: true }]);
-      return true;
-    })(); true`);
-    win.webContents.reload();
+      'dashboard.recent': [{ path: '/tmp/keep-me', name: 'keep-me', isDirectory: true }],
+    });
+    const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
     const BUTTONS = 'md-filled-button, md-outlined-button, md-text-button, md-filled-tonal-button';
@@ -82,7 +78,7 @@ const h = require('./harness.cjs');
 
     // ── 文件预览开关立即生效 ──
     // 预置 filePreview=true：先在文件视图断言预览面板常驻（未选中时显示
-    // 目录属性），再进设置页关闭（立即生效——localStorage 即刻变化），
+    // 目录属性），再进设置页关闭（立即生效——配置即刻变化），
     // 回文件视图断言面板消失（设置页独占内容区、面板不渲染）
     await h.clickPlace(win, 'home');
     // 必须等真正的文件视图：设置页不渲染预览面板，旧信号
@@ -93,7 +89,7 @@ const h = require('./harness.cjs');
     await h.openSettingsPage(win, `/文件|Files/`);
     await h.waitFor(win, `!!document.querySelector('.settings-row')`, { timeout: 8000 });
     await toggleRowSwitch(`/文件预览|File preview/`);
-    await h.waitFor(win, `localStorage.getItem('settings.filePreview') === 'false'`, 8000);
+    await h.waitForConfig('settings.filePreview', false, 8000);
     await h.clickPlace(win, 'home');
     await h.waitFor(win, `!!document.querySelector('[data-kb-zone="files"]') && !document.querySelector('.settings-page')`, 8000);
     await h.waitFor(win, `!document.querySelector('.file-preview-panel')`, 8000);
@@ -134,8 +130,8 @@ const h = require('./harness.cjs');
       true,
     );
     await h.waitFor(win, `Array.from(document.querySelectorAll('md-dialog')).filter((d) => d.open === true).length === 0`);
-    const vmAfterCancel = await h.js(win, `localStorage.getItem('settings.viewMode')`);
-    h.assert.strictEqual(vmAfterCancel.value, '"grid"', '取消恢复后视图模式应保持 grid');
+    const vmAfterCancel = h.getConfig('settings.viewMode');
+    h.assert.strictEqual(vmAfterCancel, 'grid', '取消恢复后视图模式应保持 grid');
 
     // 第二次：确认 → 全部重置为默认值（立即生效）
     await clickRestoreBtn();
@@ -152,74 +148,25 @@ const h = require('./harness.cjs');
       })()`,
       true,
     );
-    // 恢复默认由主进程执行并逐键广播，各 hook 收到后才写影子副本——必须等
-    // **最终态**，不能点完就读（v0 步 5 起写入是异步的）。
-    const snapshotExpr = `(() => {
-      const g = (k) => localStorage.getItem(k);
-      return {
-        hidden: g('settings.showHiddenFiles'),
-        view: g('settings.viewMode'),
-        icon: g('settings.iconSize'),
-        filled: g('settings.filledIcons'),
-        dark: g('settings.darkMode'),
-        titleBar: g('settings.titleBar'),
-        fullPath: g('settings.showFullPathTitle'),
-        marquee: g('settings.marqueeEnabled'),
-        searchGroup: g('settings.searchGroupByDir'),
-        homeUsage: g('settings.showHomeStorageUsage'),
-        preview: g('settings.filePreview'),
-        dirSize: g('settings.calculateDirSize'),
-        uiScale: g('settings.uiScale'),
-        locale: g('settings.locale'),
-        newTab: g('settings.newTabPath'),
-        showDashboard: g('settings.showDashboard'),
-        showObjects: g('settings.showObjects'),
-        showTerminalPlace: g('settings.showTerminalPlace'),
-        sortBy: g('settings.sortBy'),
-        sortOrder: g('settings.sortOrder'),
-        grouping: g('settings.groupingEnabled'),
-        previewWidth: g('settings.previewWidth'),
-      };
-    })()`;
-    const expected = {
-      hidden: 'true',
-      view: '"list"',
-      icon: '48',
-      filled: 'false',
-      dark: 'null',
-      titleBar: 'null',
-      fullPath: 'false',
-      marquee: 'false',
-      searchGroup: 'true',
-      homeUsage: 'false',
-      preview: 'false',
-      dirSize: 'true',
-      uiScale: '100',
-      locale: '"auto"',
-      newTab: '"/"',
-      showDashboard: 'true',
-      showObjects: 'true',
-      showTerminalPlace: 'true',
-      sortBy: '"name"',
-      sortOrder: '"asc"',
-      grouping: 'true',
-      previewWidth: '35',
-    };
-    await h.waitFor(
-      win,
-      `(() => {
-        const s = ${snapshotExpr};
-        return Object.entries(${JSON.stringify(expected)}).every(([k, v]) => s[k] === v);
-      })()`,
-      { timeout: 10000 },
-    );
-    const ls = await h.js(win, `JSON.stringify(${snapshotExpr})`);
-    h.assert.deepStrictEqual(JSON.parse(ls.value), expected, `恢复后设置应为默认值：${ls.value}`);
+    // 恢复默认由主进程执行并逐键广播。v0 步 6e 起不再写影子副本，
+    // 断言走稀疏契约：设置键从配置里**删除**（= 回落 schema 默认值），
+    // 不能等「配置等于默认值」——那会重新写回文件。
+    const settingsKeys = [
+      'settings.showHiddenFiles', 'settings.viewMode', 'settings.iconSize',
+      'settings.filledIcons', 'settings.darkMode', 'settings.titleBar',
+      'settings.showFullPathTitle', 'settings.marqueeEnabled', 'settings.searchGroupByDir',
+      'settings.showHomeStorageUsage', 'settings.filePreview', 'settings.calculateDirSize',
+      'settings.uiScale', 'settings.locale', 'settings.newTabPath',
+      'settings.showDashboard', 'settings.showObjects', 'settings.showTerminalPlace',
+      'settings.sortBy', 'settings.sortOrder', 'settings.groupingEnabled',
+      'settings.previewWidth',
+    ];
+    await h.waitForConfigs(Object.fromEntries(settingsKeys.map((key) => [key, undefined])), 10000);
     // 数据键不属于设置：最近访问列表不得被清空（运行期还会追加条目，只断言保留）
-    const recent = await h.js(win, `localStorage.getItem('dashboard.recent')`);
+    const recent = h.getConfig('dashboard.recent');
     h.assert.ok(
-      JSON.parse(recent.value).some((x) => x.path === '/tmp/keep-me'),
-      `恢复默认不得清空最近访问：${recent.value}`,
+      Array.isArray(recent) && recent.some((x) => x.path === '/tmp/keep-me'),
+      `恢复默认不得清空最近访问：${JSON.stringify(recent)}`,
     );
 
     // ── 选择器语言同步（settings.locale 注入 + 广播）──

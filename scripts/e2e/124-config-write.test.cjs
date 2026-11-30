@@ -81,7 +81,7 @@ const os = require('os');
 
     // 真实写入：视图切换 → settings.viewMode
     await clickViewToggle(win);
-    await h.waitFor(win, `localStorage.getItem('settings.viewMode') === '"grid"'`, { timeout: 8000 });
+    await h.waitForConfig('settings.viewMode', 'grid', 8000);
 
     await waitForDisk(
       () => (readValues(settingsFile) ?? {})['settings.viewMode'] === 'grid',
@@ -95,9 +95,9 @@ const os = require('os');
     );
     const state = readValues(stateFile);
     h.assert.strictEqual(state?.['sidebar.collapsed'], true, `数据键应进 state.json：${JSON.stringify(state)}`);
-    // 影子副本仍在（回滚与既有断言依赖）
+    // v0 步 6e：影子副本已退休——GUI 模式写入只落配置，不再同步旧存储
     const mirror = await h.js(win, `localStorage.getItem('settings.viewMode')`);
-    h.assert.strictEqual(mirror.value, '"grid"', '旧存储影子副本应同步写入');
+    h.assert.strictEqual(mirror.value, null, 'GUI 模式不应再写旧存储影子副本');
   });
 
   await h.run('124b 200 ms 合并：同键连续写入只落盘一次', async () => {

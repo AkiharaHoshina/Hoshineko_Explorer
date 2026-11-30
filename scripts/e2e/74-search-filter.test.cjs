@@ -346,7 +346,7 @@ const os = require('os');
       })()`,
       true,
     );
-    await h.waitFor(win, `localStorage.getItem('settings.searchLimit') === '"2"'`, 5000);
+    await h.waitForConfig('settings.searchLimit', '2');
     await gotoDir(win, dir);
     await h.searchViaOmnibar(win, 'f');
     await h.waitFor(win, `!!document.querySelector('.search-filter-bar')`);
@@ -373,7 +373,7 @@ const os = require('os');
       })()`,
       true,
     );
-    await h.waitFor(win, `localStorage.getItem('settings.searchTimeout') === '"120"'`, 5000);
+    await h.waitForConfig('settings.searchTimeout', '120');
 
     // ── 无效输入「妈妈我要生了」→ 原样保存 + 视为无限制 ──
     await h.js(
@@ -391,7 +391,7 @@ const os = require('os');
       })()`,
       true,
     );
-    await h.waitFor(win, `localStorage.getItem('settings.searchLimit') === '"妈妈我要生了"'`, 5000);
+    await h.waitForConfig('settings.searchLimit', '妈妈我要生了');
     // 无限制：回文件页搜索 'f' → 4 条结果且无 capped 提示
     await gotoDir(win, dir);
     await h.searchViaOmnibar(win, 'f');
@@ -418,7 +418,7 @@ const os = require('os');
       })()`,
       true,
     );
-    await h.waitFor(win, `localStorage.getItem('settings.searchLimit') === '""'`, 5000);
+    await h.waitForConfig('settings.searchLimit', '');
   });
 
   h.finish();

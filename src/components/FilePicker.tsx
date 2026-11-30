@@ -157,13 +157,14 @@ export const FilePicker: React.FC = () => {
   const [localPinnedDirs] = useLocalStorage<SidebarPinnedItem[]>('sidebar.pinned', []);
   /**
    * GUI 模式回落：确认时同步组设置（searchGroupByDir /
-   * showFullPathTitle）与主窗口共享同一 localStorage——新窗口创建时
-   * 挂载即取当前值（打开时同步），主窗口设置按下确定后经 storage
-   * 事件实时跟随；服务模式注入值优先于本地（见 pickerSettings）。
-   * 默认值与主窗口一致（搜索分类 true / 完整路径 false）。
+   * showFullPathTitle / locale）与主窗口共享同一份配置——新窗口创建时
+   * 挂载即取当前值（打开时同步），主窗口改设置后经 `config:changed`
+   * 实时跟随；服务模式注入值优先于本地（见 pickerSettings）。
+   * 默认值与主窗口一致（搜索分类 true / 完整路径 false / 语言跟随系统）。
    */
   const [localSearchGroupByDir] = useLocalStorage<boolean>('settings.searchGroupByDir', true);
   const [localShowFullPathTitle] = useLocalStorage<boolean>('settings.showFullPathTitle', false);
+  const [localLocale] = useLocalStorage<Locale>('settings.locale', 'auto');
   /**
    * 服务模式实时广播状态（undefined = 尚无广播）：
    * 常驻进程监听配置变化，变化即经
@@ -179,7 +180,7 @@ export const FilePicker: React.FC = () => {
    * Ctrl+滚轮缩放会话覆盖：服务模式下注入的 viewPrefs 优先于本地
    * localStorage（userData 隔离，写本地不会改变显示），缩放时写入
    * 覆盖值让当前窗口立即响应；GUI 模式无注入（viewPrefs 为 undefined），
-   * 只写本地 settings.iconSize，经共享 session 的 storage 事件与主窗口
+   * 只写本地 settings.iconSize（配置），经 config:changed 与主窗口
    * 双向同步。语义与「选择器内调整会被下一次主窗口变化覆盖」一致：
    * 收到新广播（onPickerViewPrefsChanged）即清除覆盖，主窗口重新权威。
    */
@@ -188,14 +189,14 @@ export const FilePicker: React.FC = () => {
    * 视图模式切换会话覆盖：与 iconSizeOverride 同款语义——服务模式下
    * 注入的 viewPrefs 优先，切换按钮点击时经覆盖值让当前窗口立即生效；
    * 收到新广播即清除（主窗口重新权威）。GUI 模式无注入，只写本地
-   * settings.viewMode，经 storage 事件与主窗口双向同步。
+   * settings.viewMode，经 config:changed 与主窗口双向同步。
    */
   const [viewModeOverride, setViewModeOverride] = useState<'grid' | 'list' | null>(null);
   /**
    * 控件组折叠会话覆盖：与 iconSizeOverride 同款语义——服务模式下
    * 注入的 viewPrefs 优先，折叠把手/「展开控件」切换时经覆盖值让
    * 当前窗口立即生效；收到新广播即清除（主窗口重新权威）。GUI 模式
-   * 无注入，只写本地 settings.sortControlsCollapsed，经 storage 事件
+   * 无注入，只写本地 settings.sortControlsCollapsed，经 config:changed
    * 与主窗口双向同步。
    */
   const [sortControlsCollapsedOverride, setSortControlsCollapsedOverride] = useState<boolean | null>(null);
@@ -228,8 +229,8 @@ export const FilePicker: React.FC = () => {
   /**
    * 只读显示偏好数据源：优先取实时广播（服务模式）与主进程注入的
    * config.viewPrefs（服务模式建窗时从配置派生——否则视图模式永远
-   * 停在默认网格）；GUI 模式两者皆无，回落共享 session 的 localStorage
-   * （含 storage 事件实时同步）。分类/排序随主窗口立即同步（立即
+   * 停在默认网格）；GUI 模式两者皆无，回落同一份配置（config:changed
+   * 实时同步）。分类/排序随主窗口立即同步（立即
    * 同步组，见 docs/选择器同步规则.md）：注入值存在时优先生效——选择器内的
    * 调整写本地 localStorage，下一次主窗口变化即覆盖。
    */
@@ -244,7 +245,7 @@ export const FilePicker: React.FC = () => {
   const [localSortBy, setLocalSortBy] = useLocalStorage<'name' | 'size' | 'date'>('settings.sortBy', 'name');
   const [localSortOrder, setLocalSortOrder] = useLocalStorage<'asc' | 'desc'>('settings.sortOrder', 'asc');
   const [localGroupingEnabled, setLocalGroupingEnabled] = useLocalStorage<boolean>('settings.groupingEnabled', true);
-  /** 有效分类/排序：注入（配置派生）优先，GUI 模式回落共享 localStorage */
+  /** 有效分类/排序：注入（配置派生）优先，GUI 模式回落共享配置 */
   const sortBy = viewPrefs?.sortBy ?? localSortBy;
   const sortOrder = viewPrefs?.sortOrder ?? localSortOrder;
   const groupingEnabled = viewPrefs?.groupingEnabled ?? localGroupingEnabled;
@@ -253,7 +254,7 @@ export const FilePicker: React.FC = () => {
   const sortControlsCollapsed = sortControlsCollapsedOverride ?? viewPrefs?.sortControlsCollapsed ?? localSortControlsCollapsed;
   /**
    * 地址栏按钮自动收缩（设置 → 外观，立即同步组）：注入值优先
-   * （主窗口为权威），GUI 模式回落共享 localStorage——选择器无该
+   * （主窗口为权威），GUI 模式回落共享配置——选择器无该
    * 设置的写入口，无会话覆盖（与 sortControlsCollapsed 不同）。
    */
   const [localSortControlsAutoCollapse] = useLocalStorage<boolean>('settings.sortControlsAutoCollapse', false);
@@ -274,7 +275,7 @@ export const FilePicker: React.FC = () => {
    * Ctrl+滚轮缩放：在文件区（.file-list-container）上按 Ctrl+滚轮
    * 调整图标大小（与设置滑条同范围/步进，见 utils/iconZoom）。
    * 主窗口同款手势（App.tsx 的滚轮 handler）——选择器内缩放写本地
-   * settings.iconSize：GUI 模式与主窗口共享 session，storage 事件
+   * settings.iconSize：GUI 模式与主窗口共享同一份配置，config:changed
    * 双向同步；服务模式经 iconSizeOverride 会话覆盖立即生效（下次
    * 主窗口变化即清除）。对话框/右键菜单打开时不响应；窗口级非被动
    * 监听以阻止默认滚动。
@@ -289,7 +290,7 @@ export const FilePicker: React.FC = () => {
 
   /**
    * 视图模式切换（顶栏切换按钮）：写本地 settings.viewMode（GUI 模式
-   * 经 storage 事件与主窗口双向同步）；服务模式注入 viewPrefs 优先，
+   * 经 config:changed 与主窗口双向同步）；服务模式注入 viewPrefs 优先，
    * 同时写会话覆盖让当前窗口立即生效（下一次主窗口变化即清除）。
    */
   const handleViewModeChange = useCallback((mode: 'grid' | 'list') => {
@@ -299,7 +300,7 @@ export const FilePicker: React.FC = () => {
 
   /**
    * 控件组折叠切换（顶栏收起把手 / 溢出菜单「展开控件」项）：写本地
-   * settings.sortControlsCollapsed（GUI 模式经 storage 事件与主窗口
+   * settings.sortControlsCollapsed（GUI 模式经 config:changed 与主窗口
    * 双向同步）；服务模式注入 viewPrefs 优先，同时写会话覆盖让当前
    * 窗口立即生效（下一次主窗口变化即清除）。
    */
@@ -324,8 +325,8 @@ export const FilePicker: React.FC = () => {
   /**
    * 选择器设置（确认时同步组）：优先取实时广播与主进程注入的
    * config.settings（服务模式从配置派生）；GUI 模式两者皆无，回落
-   * 共享 session 的 localStorage（含 storage 事件实时同步——主窗口
-   * 设置确定后即生效，新建窗口打开时亦取当前值）。
+   * 同一份配置（config:changed 实时同步——主窗口改设置即生效，
+   * 新建窗口打开时亦取当前值）。
    */
   const pickerSettings: PickerSettings | undefined = liveSettings === undefined
     ? config?.settings
@@ -334,19 +335,18 @@ export const FilePicker: React.FC = () => {
   /** 标题栏显示完整路径（确认时同步组） */
   const showFullPathTitle = pickerSettings?.showFullPathTitle ?? localShowFullPathTitle;
   /**
-   * 服务模式语言同步（确认时同步组 locale）：常驻进程选择器窗口
-   * userData 隔离，i18n 语言默认跟随系统；GUI 在设置里确定语言后经
-   * 配置注入 + 广播到达，这里把注入值应用到 i18n 模块（白名单校验：
-   * 未知代码忽略回落自身）。GUI 模式无注入，走共享 localStorage 的
-   * storage 事件同步（i18n 模块内建）。
+   * 语言同步（变更即同步组 locale）：常驻进程选择器窗口 userData 隔离，
+   * i18n 语言默认跟随系统，GUI 改语言后经配置注入 + `picker:settings-changed`
+   * 到达；GUI 模式无注入，`localLocale` 从配置读（`config:changed` 实时跟随）。
+   * 应用到 i18n 模块前做白名单校验：未知代码忽略、回落自身语言。
    */
   useEffect(() => {
-    const loc = pickerSettings?.locale;
+    const loc = pickerSettings?.locale ?? localLocale;
     if (typeof loc !== 'string') return;
     const known = getLanguageOptions().map((o) => o.value as string);
     if (!known.includes(loc)) return;
     if (getLocale() !== loc) setLocale(loc as Locale);
-  }, [pickerSettings?.locale]);
+  }, [pickerSettings?.locale, localLocale]);
   /**
    * 标题栏显示完整路径（确认时同步组 settings.showFullPathTitle）：
    * 开启时标题 = 「选择文件夹：完整目录」/「保存文件：完整目录」等；
@@ -362,17 +362,16 @@ export const FilePicker: React.FC = () => {
   /**
    * 侧边栏固定目录数据源：优先取实时广播与主进程注入的
    * config.pinnedDirs（服务模式从配置派生）；GUI 模式回落共享
-   * session 的 localStorage（含 storage 事件实时同步）。
+   * 同一份配置（config:changed 实时同步）。
    */
   const pinnedDirs: SidebarPinnedItem[] = livePinnedDirs ?? config?.pinnedDirs ?? localPinnedDirs;
-  // 与主窗口同键订阅：主题设置保存后经 storage 事件到达，选择器窗口立即重应用
+  // 与主窗口同键订阅：主题设置保存后经 config:changed 到达，选择器窗口立即重应用
   const [localThemeConfig] = useLocalStorage<ThemeConfig | null>('settings.theme', null);
   /**
    * 主题数据源：优先取实时广播（服务模式）与主进程注入的
    * config.theme（服务模式建窗时从配置派生——常驻进程 userData 隔离
    * 读不到 GUI 的 settings.theme，选择器/保存器会永远显示默认主题）；
-   * GUI 模式两者皆无，回落共享 session 的 localStorage（含 storage
-   * 事件实时同步）。
+   * GUI 模式两者皆无，回落同一份配置（config:changed 实时同步）。
    */
   const injectedTheme: PickerThemeSnapshot | undefined = liveTheme === undefined
     ? config?.theme

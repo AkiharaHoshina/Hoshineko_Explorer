@@ -123,8 +123,7 @@ const path = require('path');
       row?.querySelectorAll('.settings-checkbox-option')[1]?.click();
       return true;
     })()`, true);
-    await h.sleep(300);
-    const stored = (await h.js(win, `JSON.parse(localStorage.getItem('settings.backButtons') || 'null')`)).value;
+    const stored = await h.waitForConfig('settings.backButtons', ['up', 'undo'], 8000);
     h.assert.deepStrictEqual(stored, ['up', 'undo'], `勾选后应持久化两项（实际 ${JSON.stringify(stored)}）`);
 
     // 上限输入：非法值不写入、失焦回退；合法值立即生效
@@ -136,17 +135,13 @@ const path = require('path');
       return true;
     })()`, true);
     await h.sleep(300);
-    const afterInvalid = await h.js(win, `(() => ({
-      limit: JSON.parse(localStorage.getItem('settings.backHistoryLimit') || 'null'),
-      value: document.querySelector(${JSON.stringify(limitField)})?.value ?? '',
-    }))()`);
-    h.assert.strictEqual((await h.js(win, `JSON.parse(localStorage.getItem('settings.backHistoryLimit') || 'null')`)).value, null,
+    h.assert.strictEqual(h.getConfig('settings.backHistoryLimit'), undefined,
       '非法上限（3）不应写入设置');
     h.assert.strictEqual((await h.js(win, `document.querySelector(${JSON.stringify(limitField)})?.value ?? ''`)).value, '10',
       '非法上限失焦/提交后应回退为 10');
     await h.setReactInput(win, limitField, '15');
     await h.sleep(300);
-    h.assert.strictEqual((await h.js(win, `JSON.parse(localStorage.getItem('settings.backHistoryLimit') || 'null')`)).value, 15,
+    h.assert.strictEqual(h.getConfig('settings.backHistoryLimit'), 15,
       '合法上限（15）应立即生效');
 
     // ── 2) 按钮顺序与历史回退 ──

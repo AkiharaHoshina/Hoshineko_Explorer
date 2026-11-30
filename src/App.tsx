@@ -992,8 +992,8 @@ function AppContent() {
 
   /**
    * 应用语言：先同步更新 i18n 模块（当前窗口所有订阅者立即重渲染），
-   * 再更新持久化状态（useLocalStorage 写入 localStorage 并触发其他窗口
-   * 的 storage 事件）。若顺序相反，App 的重渲染会发生在 _locale 更新之前，
+   * 再更新持久化状态（useLocalStorage 写配置，其他窗口经 config:changed
+   * 跟随）。若顺序相反，App 的重渲染会发生在 _locale 更新之前，
    * 未订阅 useLocale 的组件（导航栏、标签栏等）会晚一个渲染周期才显示
    * 新语言——这正是此前"设置窗口点击确定/退出才响应"的原因。
    */
@@ -1013,7 +1013,7 @@ function AppContent() {
 
   /**
    * 界面缩放（整页缩放，百分比）。持久化于 settings.uiScale，
-   * 变更时经 IPC 应用本窗口 zoom factor，跨窗口 storage 同步。
+   * 变更时经 IPC 应用本窗口 zoom factor，跨窗口经 config:changed 同步。
    */
   const [uiScale, setUiScale] = useUiZoom();
 

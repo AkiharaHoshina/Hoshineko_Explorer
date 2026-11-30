@@ -84,7 +84,7 @@ const path = require('path');
       );
       await h.sleep(300);
 
-      const cfg = (await h.js(win, `JSON.parse(localStorage.getItem('settings.theme') || 'null')`)).value;
+      const cfg = h.getConfig('settings.theme') ?? null;
       h.assert.strictEqual(cfg?.kind, 'wallpaper', `自动取色后主题应为 wallpaper（实际 ${cfg?.kind}）`);
       h.assert.strictEqual(cfg?.wallpaperSource, 'auto', '自动取色应记录 wallpaperSource=auto');
       h.assert.strictEqual(cfg?.wallpaperPath, img, '应使用 DMS 会话里的壁纸路径');

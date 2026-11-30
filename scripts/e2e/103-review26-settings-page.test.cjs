@@ -171,7 +171,7 @@ const { ipcMain } = require('electron');
       sw.click();
       return true;
     })()`, true);
-    await h.waitFor(win, `localStorage.getItem('settings.showDashboard') === 'false'`, 5000);
+    await h.waitForConfig('settings.showDashboard', false);
     await h.waitFor(win, `(() => {
       const items = [...document.querySelectorAll('.sidebar-page[data-active] .sidebar-item')];
       return !items.some((x) => (x.querySelector('md-icon')?.textContent ?? '') === 'dashboard');
@@ -239,7 +239,7 @@ const { ipcMain } = require('electron');
       dlgs[dlgs.length - 1].querySelector('md-filled-button').click();
       return true;
     })()`, true);
-    await h.waitFor(win, `localStorage.getItem('settings.newTabPath') === '"settings://"'`, 5000);
+    await h.waitForConfig('settings.newTabPath', 'settings://');
     // 新建标签页 → 直接打开设置页
     await h.clickEl(win, '.new-tab-btn');
     await h.waitFor(win, `(() => {

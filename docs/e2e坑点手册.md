@@ -215,11 +215,18 @@
     同理**不要在全量 e2e 运行期间构建**——`dist-electron` 被重写时正好有套件在
     require，会读到半截产物（实测 `ReferenceError: migrate is not defined` +
     WATCHDOG TIMEOUT，看起来像产品坏了）。
-  - **种设置数据用 `h.setConfig()`，不要写 localStorage 再 reload**（v0 步 5）：
-    配置是权威源，旧存储只是影子副本；`localStorage.setItem` 在配置已存在时
-    根本不会被读到。`h.setConfig` / `h.unsetConfig` 走真实 store（schema 校验 +
-    `config:changed` 广播），语义等同「用户上次会话改过 / 从没改过」。
-    15/111/114/115/117/119 已按此迁移。
+  - **种设置数据用 `h.setConfig()`，断言持久化用 `h.getConfig()` / `h.waitForConfig*()`**
+    （v0 步 5/6e）：配置是唯一权威源；v0 步 6e 起 GUI 模式**不再写旧
+    localStorage**（影子副本已退休），`localStorage.setItem` 只在配置还是
+    `fresh` 时经迁移被读到，之后写入不生效。`h.setConfig` / `h.unsetConfig`
+    走真实 store（schema 校验 + `config:changed` 广播），语义等同「用户上次
+    会话改过 / 从没改过」。持久化断言不要读 localStorage，改读配置：
+    - `h.getConfig(key)`：显式值（未设置 → `undefined`，不回落默认值）；
+    - `h.waitForConfig(key, value)` / `h.waitForConfigs(patch)`：轮询等待
+      （`undefined` 表示「键已删除」——恢复默认的稀疏契约）；
+    - `h.waitForConfigWhere(key, fn)`：值不是固定常量时用（排序组合等）。
+    写入经 200 ms 合并，**写完立刻读要用等待函数**，不要 `sleep(0)` 后直读。
+    15/111/114/115/117/119 已按此迁移；6e 又把 25 个文件 71 处 `getItem` 全迁。
 
   - **应用托管的「数据键」要在建窗之前种**（v0 步 5，e2e 29/97）：`dashboard.recent`
     在打开目录时被 `addToRecents` 重写、`dashboard.pinned` 在「首启」时被默认值播种
@@ -235,13 +242,22 @@
     localStorage/storage 回落断言会被静默覆盖。另外 picker 建窗前如果
     localStorage 已有 `settings.*`，preload 迁移会把它们写进配置——之后
     「再写 localStorage」不再改变 picker 的读取源，用例要改用 `h.setConfig`。
-  - **影子副本的 `storage` 事件是回声，不能回写配置**（v0 步 6b，e2e 94）：
-    配置广播 → 各窗口写影子副本 → 别的窗口收到 `storage` 事件。若把它当
-    「另一个窗口的用户改动」再 `config:set`，一条晚到的旧回声就能把刚写入的
-    新值覆盖回去（94d：刚固定的搜索项在点击前消失，整文件跑约 1/3 失败、
+  - **`storage` 事件只能更新本地状态，不能回写配置**（v0 步 6b，e2e 94；
+    步 6e 起 GUI 已不写影子副本，该通道只剩服务模式 / 浏览器开发态）：
+    历史上配置广播 → 各窗口写影子副本 → 别的窗口收到 `storage` 事件；若把它
+    当「另一个窗口的用户改动」再 `config:set`，一条晚到的旧回声就能把刚写入
+    的新值覆盖回去（94d：刚固定的搜索项在点击前消失，整文件跑约 1/3 失败、
     单跑却 6/6 通过——多窗口是前提）。现在 storage 只更新本地状态且同值跳过。
     随之而来的约束：**设置种子一律走 `h.setConfig()`**，不要「写 localStorage 再
     reload」——迁移只补缺失键，同一进程第二次种值会被 `settings` 文件已存在拒掉。
+  - **6e 后 GUI 跨窗口同步有 200 ms 合并窗口**（e2e 50/51/65/94/121 踩中）：
+    影子副本（近即时的 storage 回声）退休后，另一窗口要等 `config:changed`
+    （写入合并 200 ms 后）才知道新值。测试若「窗口 A 写入 → 立刻让窗口 B
+    基于旧状态再写」，后写会覆盖先写、读配置也会读到尚未落盘的旧值。
+    做法：写完先等对端确实跟随（`h.waitFor(对端, DOM 表达式)`），或用
+    `h.waitForConfig*` 等配置落定，再做下一步；不要把 `getConfig` 的即时
+    读取当成同步写回。产品侧登记为已知限制（两个窗口在同一合并窗口内
+    各写一版时后写赢）。
 
   - **假 sysfs 设备必须连 `system:write-object` 一起 mock**（e2e 98d，实测）：
     用例里 `system:read-object` 返回 `{ kind:'backlight', writable:true }` 让滑条

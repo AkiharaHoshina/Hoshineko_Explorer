@@ -729,7 +729,7 @@ export interface IElectronAPI {
     setIcon: (iconType: string) => Promise<void>;
     /**
      * 界面缩放：设置本窗口的整页缩放（zoom factor，范围 0.5–2.0）。
-     * 对应设置「界面缩放」滑条（50%–200%）；各窗口经 storage 事件
+     * 对应设置「界面缩放」滑条（50%–200%）；各窗口经 config:changed
      * 同步后自行调用；初始缩放在 main.tsx 于首帧绘制前应用。
      */
     setUiZoom: (factor: number) => Promise<void>;

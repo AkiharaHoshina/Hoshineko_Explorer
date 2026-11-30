@@ -5,8 +5,8 @@
  * - 同步：折叠状态随 viewPrefs 配置注入 + 广播（主窗口为权威）——
  *   打开的选择器/保存器继承折叠，主窗口变化实时跟随，选择器内切换
  *   为会话覆盖（下一次主窗口变化清除）；
- * - GUI 模式回落（关闭注入）：选择器内切换写共享 localStorage，
- *   storage 事件双向同步主窗口；
+ * - GUI 模式回落（关闭注入）：选择器读同一份配置，切换写配置，
+ *   `config:changed` 双向同步主窗口；
  * - 保存模式选择器（同 FilePicker 组件）同样具备折叠按钮。
  * 按钮定位：图标 ligature（chevron_left / tune / chevron_right 等，
  * locale 无关）。
@@ -19,9 +19,6 @@ const ZONE_BTNS =
 
 /** 分区按钮数（展开态 6 = 五按钮 + 收起把手；折叠态 1 = 更多按钮） */
 const zoneBtnCountExpr = `Array.from(document.querySelectorAll(${JSON.stringify(ZONE_BTNS)})).length`;
-
-/** 折叠持久化键 */
-const collapsedKeyExpr = `localStorage.getItem('settings.sortControlsCollapsed')`;
 
 /** 溢出菜单是否打开 */
 const menuOpenExpr = `document.querySelector('md-menu')?.hasAttribute('open') === true`;
@@ -103,7 +100,7 @@ async function waitClosed(picker) {
     // 收起：把手 → 仅「更多」按钮，持久化键翻转
     await clickZoneIcon(win, 'chevron_right');
     await h.waitFor(win, `${zoneBtnCountExpr} === 1`);
-    await h.waitFor(win, `${collapsedKeyExpr} === 'true'`, 5000);
+    await h.waitForConfig('settings.sortControlsCollapsed', true);
     h.assert.strictEqual((await h.js(win, menuItemCountExpr)).value, 6, '溢出菜单应含 6 个条目');
 
     // 分组开关（默认开启）不改变「更多」按钮高亮：折叠态 tune 恒为
@@ -118,11 +115,11 @@ async function waitClosed(picker) {
       '分组开启时折叠态「更多」按钮不应高亮',
     );
 
-    // 溢出菜单执行分组开关：分组 localStorage 翻转（默认 true → false）
+    // 溢出菜单执行分组开关：分组配置翻转（默认 true → false）
     await openMenu(win);
     await clickMenuItem(win, 'view_agenda');
     await h.waitFor(win, `!(${menuOpenExpr})`, 5000);
-    await h.waitFor(win, `localStorage.getItem('settings.groupingEnabled') === 'false'`, 5000);
+    await h.waitForConfig('settings.groupingEnabled', false);
     h.assert.strictEqual(
       (await h.js(win, moreBtnTagExpr)).value,
       'md-icon-button',
@@ -142,7 +139,7 @@ async function waitClosed(picker) {
     );
     await clickMenuItem(win, 'view_agenda');
     await h.waitFor(win, `!(${menuOpenExpr})`, 5000);
-    await h.waitFor(win, `localStorage.getItem('settings.groupingEnabled') === 'true'`, 5000);
+    await h.waitForConfig('settings.groupingEnabled', true);
     await openMenu(win);
     h.assert.strictEqual(
       (await h.js(win, groupingCheckExpr)).value,
@@ -151,7 +148,7 @@ async function waitClosed(picker) {
     );
     await clickMenuItem(win, 'view_agenda');
     await h.waitFor(win, `!(${menuOpenExpr})`, 5000);
-    await h.waitFor(win, `localStorage.getItem('settings.groupingEnabled') === 'false'`, 5000);
+    await h.waitForConfig('settings.groupingEnabled', false);
 
     // ── 键盘激活：Enter/Space 走 close-menu 通道执行动作 ──
     // md-menu-item 键盘激活只派发 close-menu、不合成 click（见
@@ -173,7 +170,7 @@ async function waitClosed(picker) {
     await openMenuAndFocus();
     await h.key(win, 'Enter');
     await h.waitFor(win, `!(${menuOpenExpr})`, 5000);
-    await h.waitFor(win, `localStorage.getItem('settings.groupingEnabled') === 'true'`, 5000);
+    await h.waitForConfig('settings.groupingEnabled', true);
 
     // 方向键移动 + Enter 激活视图切换项（第二项）：列表 → 网格
     await openMenuAndFocus();
@@ -181,21 +178,22 @@ async function waitClosed(picker) {
     await h.sleep(300);
     await h.key(win, 'Enter');
     await h.waitFor(win, `!(${menuOpenExpr})`, 5000);
-    await h.waitFor(win, `localStorage.getItem('settings.viewMode') === '"grid"'`, 5000);
+    await h.waitForConfig('settings.viewMode', 'grid');
 
     // Escape 关闭不执行任何动作（分组保持 true、视图保持网格）
-    const beforeEsc = await h.js(win, `JSON.stringify({
-      g: localStorage.getItem('settings.groupingEnabled'),
-      v: localStorage.getItem('settings.viewMode'),
-    })`);
+    const beforeEsc = JSON.stringify({
+      g: h.getConfig('settings.groupingEnabled'),
+      v: h.getConfig('settings.viewMode'),
+    });
     await openMenuAndFocus();
     await h.key(win, 'Escape');
     await h.waitFor(win, `!(${menuOpenExpr})`, 5000);
-    const afterEsc = await h.js(win, `JSON.stringify({
-      g: localStorage.getItem('settings.groupingEnabled'),
-      v: localStorage.getItem('settings.viewMode'),
-    })`);
-    h.assert.strictEqual(afterEsc.value, beforeEsc.value, 'Escape 关闭菜单不应执行任何动作');
+    await h.sleep(300);
+    const afterEsc = JSON.stringify({
+      g: h.getConfig('settings.groupingEnabled'),
+      v: h.getConfig('settings.viewMode'),
+    });
+    h.assert.strictEqual(afterEsc, beforeEsc, 'Escape 关闭菜单不应执行任何动作');
 
     // 方向键 ×2 + Enter 激活名称排序项（第三项）：同字段翻转方向 asc → desc
     await openMenuAndFocus();
@@ -204,19 +202,19 @@ async function waitClosed(picker) {
     await h.sleep(300);
     await h.key(win, 'Enter');
     await h.waitFor(win, `!(${menuOpenExpr})`, 5000);
-    await h.waitFor(win, `localStorage.getItem('settings.sortOrder') === '"desc"'`, 5000);
+    await h.waitForConfig('settings.sortOrder', 'desc');
 
     // 溢出菜单执行排序：切换到大小排序（默认名称升序 → 大小降序）
     await openMenu(win);
     await clickMenuItem(win, 'straighten');
     await h.waitFor(win, `!(${menuOpenExpr})`, 5000);
-    await h.waitFor(win, `localStorage.getItem('settings.sortBy') === '"size"'`, 5000);
-    await h.waitFor(win, `localStorage.getItem('settings.sortOrder') === '"desc"'`, 5000);
+    await h.waitForConfig('settings.sortBy', 'size');
+    await h.waitForConfig('settings.sortOrder', 'desc');
 
     // 「展开控件」恢复五按钮 + 把手
     await expandViaMenu(win);
     await h.waitFor(win, `${zoneBtnCountExpr} === 6`);
-    await h.waitFor(win, `${collapsedKeyExpr} === 'false'`, 5000);
+    await h.waitForConfig('settings.sortControlsCollapsed', false);
 
     // ── 持久化：折叠后重载保持 ──
     await clickZoneIcon(win, 'chevron_right');
@@ -260,7 +258,7 @@ async function waitClosed(picker) {
     );
 
     // 主窗口为权威：主窗口再展开 → 广播清除覆盖并跟随
-    // （harness 共享 session：选择器写 localStorage 也同步到主窗口，
+    // （harness 窗口共享同一份配置：选择器内的折叠也写配置并广播，
     // 主窗口此时亦为折叠态，经菜单展开）
     await h.waitFor(win, `${zoneBtnCountExpr} === 1`, 8000);
     await expandViaMenu(win);
@@ -275,7 +273,7 @@ async function waitClosed(picker) {
     await h.js(picker, `window.electron.resolvePicker(null); true`);
     await waitClosed(picker);
 
-    // ── GUI 模式回落（无注入）：共享 localStorage 双向同步 ──
+    // ── GUI 模式回落（无注入）：同一份配置双向同步 ──
     h.setPickerConfigInjection(false);
     await clickZoneIcon(win, 'chevron_right');
     await h.waitFor(win, `${zoneBtnCountExpr} === 1`);
@@ -287,7 +285,7 @@ async function waitClosed(picker) {
     h.assert.strictEqual(
       (await h.js(picker2, zoneBtnCountExpr)).value,
       1,
-      'GUI 模式选择器应回落共享 localStorage 的折叠态',
+      'GUI 模式选择器应按共享配置的折叠态渲染',
     );
 
     // 选择器内展开 → storage 事件双向同步主窗口
@@ -297,7 +295,7 @@ async function waitClosed(picker) {
     h.assert.strictEqual(
       (await h.js(win, zoneBtnCountExpr)).value,
       6,
-      'GUI 模式选择器内展开应经 storage 事件双向同步主窗口',
+      'GUI 模式选择器内展开应经 config:changed 双向同步主窗口',
     );
 
     await h.js(picker2, `window.electron.resolvePicker(null); true`);

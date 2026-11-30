@@ -2,15 +2,15 @@
  * e2e 57：自定义新标签页目录 + 回收站子目录虚拟路径地址栏。
  *
  * 一、自定义新标签页目录（settings.newTabPath）：
- * - 绝对路径：localStorage 预置目录 → 新建标签页（+ 按钮）打开于该目录；
+ * - 绝对路径：配置预置目录 → 新建标签页（+ 按钮）打开于该目录；
  * - 设置对话框 UI 链路：行为区「新建标签页目录」行 → 「自定义」按钮 →
  *   二级对话框（重命名样式 + 背景遮罩）——非法输入（非绝对/非 ~/非
  *   dashboard/非 trash）显示错误态且确认禁用；trash://（回收站本身）、
  *   dashboard:// 与 ~ 均合法；输入 dashboard:// → 确认归一化为内部形态
- *   app://dashboard（localStorage 断言）→ 新建标签页打开仪表盘
+ *   app://dashboard（配置断言）→ 新建标签页打开仪表盘
  *   （.dashboard-container）；输入 ~ / ~/xxx → 确认展开为家目录下的
  *   绝对路径存储 → 新建标签页打开家目录/该目录；
- * - dashboard:// 别名（localStorage 直接预置裸别名）→ 新建标签页也打开
+ * - dashboard:// 别名（配置直接预置裸别名）→ 新建标签页也打开
  *   仪表盘（loadPath 别名归一）；
  * - trash:// 与 trash://文件夹名 → 新建标签页打开回收站根/回收站中的目录。
  *
@@ -109,7 +109,6 @@ const fs = require('fs');
       await closeActiveTab();
 
       // ── 二、设置页 UI 链路（review 26 页面化：二级确认即落盘）──
-      const newTabBefore = await h.js(win, `localStorage.getItem('settings.newTabPath')`);
       await h.openSettingsPage(win, `/文件|Files/`);
       await h.waitFor(win, `!!document.querySelector('.settings-row')`, { timeout: 8000 });
 
@@ -206,7 +205,7 @@ const fs = require('fs');
       h.assert.ok(confirmed.value, '确认按钮应可点击');
       await h.waitFor(win, `Array.from(document.querySelectorAll('md-dialog')).filter((d) => d.open === true).length === 0`);
       // review 26 立即生效：二级确认即落盘（无外层「确定」步骤）
-      await h.waitFor(win, `localStorage.getItem('settings.newTabPath') === '"app://dashboard"'`, 5000);
+      await h.waitForConfig('settings.newTabPath', 'app://dashboard');
 
       // 新建标签页 → 仪表盘
       await clickNewTab();
@@ -267,7 +266,7 @@ const fs = require('fs');
         true,
       );
       // review 26 立即生效：二级确认即展开为家目录绝对路径落盘
-      await h.waitFor(win, `localStorage.getItem('settings.newTabPath') === ${JSON.stringify(JSON.stringify(os.homedir()))}`, 5000);
+      await h.waitForConfig('settings.newTabPath', os.homedir());
 
       // 再改 ~/<临时目录名> → 确认 → 落盘家目录下绝对路径
       await h.js(
@@ -292,7 +291,7 @@ const fs = require('fs');
         })()`,
         true,
       );
-      await h.waitFor(win, `localStorage.getItem('settings.newTabPath') === ${JSON.stringify(JSON.stringify(tildeDir))}`, 5000);
+      await h.waitForConfig('settings.newTabPath', tildeDir);
       await clickNewTab();
       await h.waitFor(
         win,

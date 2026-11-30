@@ -115,12 +115,12 @@ const h = require('./harness.cjs');
     })()`);
     h.assert.strictEqual(forcedTag.value, 'md-filled-icon-button', '搜索态分组按钮应强制高亮（filled 变体）');
 
-    // 强制态点击无效：分组开关 localStorage 不变
-    const gBefore = await h.js(picker2, `localStorage.getItem('settings.groupingEnabled')`);
+    // 强制态点击无效：分组开关（配置）不变
+    const gBefore = h.getConfig('settings.groupingEnabled');
     await h.clickEl(picker2, '[data-kb-zone="topbar-sort"] md-filled-icon-button, [data-kb-zone="topbar-sort"] md-icon-button');
     await h.sleep(400);
-    const gAfter = await h.js(picker2, `localStorage.getItem('settings.groupingEnabled')`);
-    h.assert.strictEqual(gAfter.value, gBefore.value, '强制态点击分组按钮不应改变分组开关');
+    const gAfter = h.getConfig('settings.groupingEnabled');
+    h.assert.strictEqual(gAfter, gBefore, '强制态点击分组按钮不应改变分组开关');
 
     // 退出搜索（清除按钮）→ 分组按钮恢复可点（groupingEnabled=false → standard）
     await h.clickEl(picker2, '[title="清除搜索"], [title="Clear Search"]');
@@ -131,13 +131,10 @@ const h = require('./harness.cjs');
       return btn ? btn.tagName.toLowerCase() : null;
     })()`);
     h.assert.strictEqual(restoredTag.value, 'md-icon-button', '退出搜索后分组按钮应恢复 standard 变体');
-    // 恢复后可点：先把本地开关置 false（须由主窗口写入——storage 事件
-    // 只在其他窗口派发，选择器自写不更新自身状态；注入值优先于本地，
-    // 本地为默认 true 时点击 true→true 不产生写入），再点击 → 本地翻转 true
-    await h.js(win, `localStorage.setItem('settings.groupingEnabled', 'false'); true`);
-    await h.sleep(300);
+    // 恢复后可点：注入值为 false，点击 → 翻转 true 并写配置
+    // （v0 步 6e：选择器写配置后经 config:changed / picker 广播回传）
     await h.clickEl(picker2, '[data-kb-zone="topbar-sort"] md-filled-icon-button, [data-kb-zone="topbar-sort"] md-icon-button');
-    await h.waitFor(picker2, `localStorage.getItem('settings.groupingEnabled') === 'true'`, 5000);
+    await h.waitForConfig('settings.groupingEnabled', true);
   });
 
   h.finish();

@@ -36,9 +36,7 @@ const os = require('os');
       { name: 'PinB', path: `${dir}/PinB`, isDir: true },
       { name: 'PinC', path: `${dir}/PinC`, isDir: true },
     ];
-    await h.js(win, `localStorage.setItem('sidebar.pinned', ${JSON.stringify(
-      JSON.stringify(pins),
-    )}); location.reload(); true`);
+    h.setConfig({ 'sidebar.pinned': pins });
     await h.waitFor(win, `document.querySelectorAll('.sidebar-item[draggable="true"]').length === 3`);
     // 侧边栏布局异步移位：位置列表（主页等）异步到达会把固定区整体
     // 下移——真实输入前须等布局稳定，否则右键点击落在位移前的旧坐标
@@ -50,11 +48,10 @@ const os = require('os');
       win,
       `[...document.querySelectorAll('.sidebar-item[draggable="true"]')].map((el) => (el.title || '').split('/').pop())`,
     );
-    /** 读取 localStorage 固定项顺序 */
-    const storedPinOrder = () => h.js(
-      win,
-      `(JSON.parse(localStorage.getItem('sidebar.pinned')) || []).map((p) => p.name)`,
-    );
+    /** 读取配置里的固定项顺序（v0 步 6e：配置是权威源） */
+    const storedPinOrder = () => ({
+      value: (h.getConfig('sidebar.pinned') ?? []).map((p) => p.name),
+    });
     /** 点击当前打开菜单中 headline 匹配正则的条目；无匹配返回 false */
     const clickMenuItem = (src, flags = 'i') => h.js(
       win,
@@ -139,18 +136,34 @@ const os = require('os');
     // ── 二、上移 / 下移 ──
     await openPinMenu('PinB');
     h.assert.ok((await clickMenuItem('^(上移|Move up)$')).value, '应能点击「上移」');
-    await h.waitFor(win, `(JSON.parse(localStorage.getItem('sidebar.pinned')) || []).map((p) => p.name).join('|') === 'PinB|PinA|PinC'`);
+    await h.waitForConfigWhere(
+      'sidebar.pinned',
+      (pins) => (pins ?? []).map((p) => p.name).join('|') === 'PinB|PinA|PinC',
+      5000,
+      '上移后配置顺序应为 PinB/PinA/PinC',
+    );
     h.assert.deepStrictEqual((await domPinOrder()).value, ['PinB', 'PinA', 'PinC'], '上移后 DOM 顺序应为 PinB/PinA/PinC');
 
     await openPinMenu('PinB');
     h.assert.ok((await clickMenuItem('^(下移|Move down)$')).value, '应能点击「下移」');
-    await h.waitFor(win, `(JSON.parse(localStorage.getItem('sidebar.pinned')) || []).map((p) => p.name).join('|') === 'PinA|PinB|PinC'`);
+    await h.waitForConfigWhere(
+      'sidebar.pinned',
+      (pins) => (pins ?? []).map((p) => p.name).join('|') === 'PinA|PinB|PinC',
+      5000,
+      '下移后配置顺序应还原为 PinA/PinB/PinC',
+    );
     h.assert.deepStrictEqual((await storedPinOrder()).value, ['PinA', 'PinB', 'PinC'], '下移后存储顺序应还原为 PinA/PinB/PinC');
 
     // ── 三、取消固定 ──
     await openPinMenu('PinC');
     h.assert.ok((await clickMenuItem('^(取消固定|Unpin)$')).value, '应能点击「取消固定」');
     await h.waitFor(win, `document.querySelectorAll('.sidebar-item[draggable="true"]').length === 2`);
+    await h.waitForConfigWhere(
+      'sidebar.pinned',
+      (pins) => (pins ?? []).map((p) => p.name).join('|') === 'PinA|PinB',
+      5000,
+      '取消固定后配置应剩 PinA/PinB',
+    );
     h.assert.deepStrictEqual((await storedPinOrder()).value, ['PinA', 'PinB'], '取消固定后应剩 PinA/PinB');
 
     // ── 四、重命名联动：固定项名称/路径同步，旧按钮消失 ──
@@ -179,7 +192,12 @@ const os = require('os');
       }
       h.assert.ok(fs.existsSync(renamedPath), '磁盘上的文件夹应已重命名');
     }
-    await h.waitFor(win, `(JSON.parse(localStorage.getItem('sidebar.pinned')) || []).some((p) => p.name === 'RenamedA' && p.path === '${dir}/RenamedA')`);
+    await h.waitForConfigWhere(
+      'sidebar.pinned',
+      (pins) => (pins ?? []).some((p) => p.name === 'RenamedA' && p.path === `${dir}/RenamedA`),
+      5000,
+      '重命名后配置里的固定项应更新',
+    );
     await h.waitFor(win, `!!document.querySelector('.sidebar-item[draggable="true"][title="${dir}/RenamedA"]')`);
     const oldPinBtn = await h.js(win, `!!document.querySelector('.sidebar-item[draggable="true"][title="${dir}/PinA"]')`);
     h.assert.strictEqual(oldPinBtn.value, false, '旧名称固定按钮应消失');
@@ -188,6 +206,12 @@ const os = require('os');
     await openPinMenu('RenamedA');
     h.assert.ok((await clickMenuItem('^(删除|Delete)$')).value, '应能点击「删除」');
     await h.waitFor(win, `document.querySelectorAll('.sidebar-item[draggable="true"]').length === 1`);
+    await h.waitForConfigWhere(
+      'sidebar.pinned',
+      (pins) => (pins ?? []).map((p) => p.name).join('|') === 'PinB',
+      5000,
+      '删除后配置应只剩 PinB',
+    );
     h.assert.deepStrictEqual((await storedPinOrder()).value, ['PinB'], '删除后固定项应只剩 PinB');
     {
       const t0 = Date.now();
@@ -234,6 +258,12 @@ const os = require('os');
     );
     h.assert.ok(permConfirmed.value, '永久删除确认按钮应可点击');
     await h.waitFor(win, `document.querySelectorAll('.sidebar-item[draggable="true"]').length === 0`);
+    await h.waitForConfigWhere(
+      'sidebar.pinned',
+      (pins) => (pins ?? []).length === 0,
+      5000,
+      '永久删除后配置里的固定项应清空',
+    );
     h.assert.deepStrictEqual((await storedPinOrder()).value, [], '永久删除后固定项应清空');
     {
       const t0 = Date.now();

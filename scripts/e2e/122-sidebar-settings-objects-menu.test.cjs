@@ -86,10 +86,13 @@ const h = require('./harness.cjs');
       await h.sleep(250);
     };
 
-    const pinned = () => h.js(win, `(() => ({
-      sidebar: JSON.parse(localStorage.getItem('sidebar.pinned') || '[]'),
-      dashboard: JSON.parse(localStorage.getItem('dashboard.pinned') || '[]'),
-    }))()`);
+    /** 固定项（配置是权威源；v0 步 6e 起旧存储影子副本已退休） */
+    const pinned = () => ({
+      value: {
+        sidebar: h.getConfig('sidebar.pinned') ?? [],
+        dashboard: h.getConfig('dashboard.pinned') ?? [],
+      },
+    });
 
     // ── 1) 设置菜单结构：6 项 + 1 分隔线，无终端条目 ──
     await openMenu('settings');
