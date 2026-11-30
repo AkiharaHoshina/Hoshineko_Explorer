@@ -82,7 +82,7 @@ async function waitClosed(picker) {
       '主窗口 Ctrl+滚轮应按设置步进（+8）写 settings.iconSize',
     );
 
-    // 选择器注入继承：打开即用主窗口当前 iconSize（快照注入）
+    // 选择器注入继承：打开即用主窗口当前 iconSize（配置注入）
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
     const picker = await waitPicker(win);
     h.assert.ok(picker, '应创建选择器窗口');
@@ -129,7 +129,7 @@ async function waitClosed(picker) {
 
     // GUI 模式回落（无注入）：选择器内缩放写共享 localStorage，
     // 主窗口经 storage 事件实时跟随（双向同步）
-    h.setPickerSnapshotInjection(false);
+    h.setPickerConfigInjection(false);
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
     const picker2 = await waitPicker(win);
     h.assert.ok(picker2, '应创建第二个选择器窗口');

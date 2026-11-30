@@ -1,16 +1,17 @@
 /**
- * e2e 127：服务模式**真实建窗注入**（配置存储 v0 步 6c，无需 root）。
+ * e2e 127：服务模式**真实建窗注入**（配置存储 v0 步 6c/6d，无需 root）。
  *
  * 为什么单独起一个真实进程：`createWindow` 的 `SERVICE_ONLY_MODE` 分支只在
  * 真实 `--portal` / `--filemanager1` 常驻进程里跑，harness 是 main.ts 的手工
  * 副本、不经过这条分支。本用例用**沙箱 XDG_CONFIG_HOME** 起一个真实的
  * `electron . --portal`，直接调用 impl 后端的 FileChooser（不经
  * xdg-desktop-portal 前端、不写系统文件、不需要 pkexec/root），再用
- * Chrome DevTools Protocol 检查选择器窗口的实际渲染。
+ * Chrome DevTools Protocol 检查选择器窗口的实际渲染与实时跟随。
  *
  * 覆盖：
- * - 127a 配置存在 → 注入以 config 为准（旧快照给相反值必须被忽略）；
- * - 127b 只有旧快照（配置 `fresh`）→ 回落快照（双读一期的兜底半边）。
+ * - 127a 建窗注入以 config 为准（viewPrefs / theme / settings / pinnedDirs）；
+ * - 127b 配置热更新 → 打开中的选择器经 `picker:*-changed` 实时跟随
+ *   （步 6d 删掉快照广播链后，唯一实时通道是配置监听）。
  *
  * 前提：
  * - 已 `pnpm run build`（需要 `dist/` + `dist-electron/`）；
@@ -111,54 +112,26 @@ async function connectCdp(wsUrl) {
   return { evaluate, close: () => ws.close() };
 }
 
-/**
- * 四份旧快照的默认内容（各用例按需覆盖）。
- *
- * 注意目录：快照写在 **GUI 的 userData**（`app.getPath('userData')`），
- * 而配置固定写 `$XDG_CONFIG_HOME/HoshinekoFM`。开发模式（`electron .`）
- * 的 app name 来自 package.json `name` = `hoshineko-fm`，userData 是
- * `$XDG_CONFIG_HOME/hoshineko-fm`；打包后 productName = `HoshinekoFM`，
- * 两者才合并成同一个目录。因此这里两处都写（配置场景本来就会忽略快照，
- * fresh 场景必须命中真实 userData）。
- *
- * @param {string} configHome - 沙箱 `XDG_CONFIG_HOME`
- * @param {Record<string, unknown>} [overrides] - 按文件名覆盖内容
- */
-function writeSnapshots(configHome, overrides = {}) {
-  const files = {
-    'picker-prefs.json': {
-      viewMode: 'list',
-      iconSize: 48,
-      showHiddenFiles: true,
-      filledIcons: false,
-      marqueeEnabled: false,
-      sortBy: 'name',
-      sortOrder: 'asc',
-      groupingEnabled: true,
-      sortControlsCollapsed: false,
-      sortControlsAutoCollapse: false,
-    },
-    'sidebar-pinned.json': [{ name: 'SNAPSHOT_MARKER', path: '/home', isDir: true }],
-    'theme-snapshot.json': { config: null, darkMode: false },
-    'picker-settings.json': { searchGroupByDir: true, showFullPathTitle: true },
-    ...overrides,
-  };
-  for (const dirName of ['HoshinekoFM', 'hoshineko-fm']) {
-    const dir = path.join(configHome, dirName);
-    fs.mkdirSync(dir, { recursive: true });
-    for (const [name, content] of Object.entries(files)) {
-      fs.writeFileSync(path.join(dir, name), JSON.stringify(content));
-    }
-  }
-}
+/** 首屏配置：视图网格 / 96px / 深色 / 不分组 / zh-CN + 固定项标记 */
+const INITIAL_CONFIG = {
+  'settings.viewMode': 'grid',
+  'settings.iconSize': 96,
+  'settings.darkMode': true,
+  'settings.theme': null,
+  'settings.searchGroupByDir': false,
+  'settings.locale': 'zh-CN',
+};
 
 /**
- * 起一个真实 `--portal` 进程、触发选择器并读取注入字段与实际渲染。
+ * 起一个真实 `--portal` 进程、触发选择器，并把可操作的句柄交给用例。
  *
- * @param {{ withConfig: boolean }} options - 是否写入配置（false = 只留旧快照）
- * @returns {Promise<{ cfg: any, grid: boolean, pins: string[] }>}
+ * @param {(api: {
+ *   cfg: () => Promise<any>,
+ *   evaluate: (expression: string) => Promise<unknown>,
+ *   updateConfig: (patch: Record<string, unknown>) => void,
+ * }) => Promise<void>} fn - 用例体（app 已就绪、选择器已打开）
  */
-async function runScenario({ withConfig }) {
+async function withServiceApp(fn) {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-e2e-portal-'));
   const configHome = path.join(sandbox, 'config');
   const configDir = path.join(configHome, 'HoshinekoFM');
@@ -166,28 +139,17 @@ async function runScenario({ withConfig }) {
   let gdbusCall = null;
   let cdp = null;
   try {
-    if (withConfig) {
-      // 配置：视图网格 / 96px / 深色 / 不分组 / zh-CN + 固定项标记
-      const { createConfigStore } = require(path.join(DIST_ELECTRON, 'configStore.js'));
-      const store = createConfigStore({ dir: configDir });
-      const settingsResult = store.set({
-        'settings.viewMode': 'grid',
-        'settings.iconSize': 96,
-        'settings.darkMode': true,
-        'settings.theme': null,
-        'settings.searchGroupByDir': false,
-        'settings.locale': 'zh-CN',
-      });
-      assert.ok(settingsResult.ok, `写配置失败：${JSON.stringify(settingsResult)}`);
-      const stateResult = store.set({
-        'sidebar.pinned': [{ name: 'CONFIG_MARKER', path: '/tmp', isDir: true }],
-      });
-      assert.ok(stateResult.ok, `写状态失败：${JSON.stringify(stateResult)}`);
-    }
-    // 旧快照一律写（有配置时它们必须被忽略；fresh 时是唯一数据源）
-    writeSnapshots(configHome);
+    // 1) 沙箱配置（走真实 store：schema 校验 + checksum 封装）
+    const { createConfigStore } = require(path.join(DIST_ELECTRON, 'configStore.js'));
+    const store = createConfigStore({ dir: configDir });
+    const settingsResult = store.set(INITIAL_CONFIG);
+    assert.ok(settingsResult.ok, `写配置失败：${JSON.stringify(settingsResult)}`);
+    const stateResult = store.set({
+      'sidebar.pinned': [{ name: 'CONFIG_MARKER', path: '/tmp', isDir: true }],
+    });
+    assert.ok(stateResult.ok, `写状态失败：${JSON.stringify(stateResult)}`);
 
-    // 起真实服务模式进程（沙箱 XDG_CONFIG_HOME；--remote-debugging-port=0 自动选端口）
+    // 2) 起真实服务模式进程（沙箱 XDG_CONFIG_HOME；--remote-debugging-port=0 自动选端口）
     const logFile = path.join(sandbox, 'app.log');
     const logStream = fs.createWriteStream(logFile, { flags: 'a' });
     /** DevTools 端口（从 stderr 的 "DevTools listening" 行解析） */
@@ -211,7 +173,7 @@ async function runScenario({ withConfig }) {
     let exited = null;
     app.on('exit', (code, signal) => { exited = { code, signal }; });
 
-    // 等后端持名 + DevTools 端口
+    // 3) 等后端持名 + DevTools 端口
     await waitFor('服务模式后端注册总线名', () => {
       if (exited) throw new Error(`服务模式进程提前退出：${JSON.stringify(exited)}（见 ${logFile}）`);
       return busNameOwned(PORTAL_BUS_NAME);
@@ -221,7 +183,7 @@ async function runScenario({ withConfig }) {
       return devtoolsPort;
     });
 
-    // 直接调用 impl 后端的 FileChooser（不经过 xdg-desktop-portal 前端）
+    // 4) 直接调用 impl 后端的 FileChooser（不经过 xdg-desktop-portal 前端）
     gdbusCall = spawn('gdbus', [
       'call', '--session',
       '--dest', PORTAL_BUS_NAME,
@@ -236,27 +198,28 @@ async function runScenario({ withConfig }) {
     gdbusCall.stdout.resume();
     gdbusCall.stderr.resume();
 
-    // 等选择器窗口出现并连上 CDP
+    // 5) 等选择器窗口出现并连上 CDP
     const page = await waitFor('选择器窗口 CDP 目标', async () => {
       if (exited) throw new Error(`服务模式进程提前退出：${JSON.stringify(exited)}（见 ${logFile}）`);
       const list = await (await fetch(`http://127.0.0.1:${devtoolsPort}/json/list`)).json();
       return list.find((t) => t.type === 'page' && t.url.includes('mode=picker'));
     });
     cdp = await connectCdp(page.webSocketDebuggerUrl);
-
-    const cfg = await waitFor('pickerConfig 注入', () => cdp.evaluate(
-      "window.electron.getPickerConfig().then((c) => c && c.viewPrefs ? c : null)",
-    ));
     await waitFor('选择器文件列表渲染', () => cdp.evaluate(
       "document.querySelectorAll('.file-list-item').length > 0",
     ));
-    const grid = await cdp.evaluate(
-      "!!document.querySelector('.file-list-item')?.classList.contains('file-grid-item')",
-    );
-    const pins = await cdp.evaluate(
-      "[...document.querySelectorAll('.sidebar-pin-label')].map((el) => el.textContent.trim())",
-    );
-    return { cfg, grid, pins };
+
+    await fn({
+      cfg: () => waitFor('pickerConfig 注入', () => cdp.evaluate(
+        "window.electron.getPickerConfig().then((c) => c && c.viewPrefs ? c : null)",
+      )),
+      evaluate: (expression) => cdp.evaluate(expression),
+      // 外部进程改配置：等效于 GUI 在另一个进程里写入（服务模式 watcher 跟随）
+      updateConfig: (patch) => {
+        const result = createConfigStore({ dir: configDir }).set(patch);
+        assert.ok(result.ok, `更新配置失败：${JSON.stringify(result)}`);
+      },
+    });
   } finally {
     cdp?.close();
     gdbusCall?.kill('SIGKILL');
@@ -309,31 +272,61 @@ function test(name, fn) {
   cases.push([name, fn]);
 }
 
-test('127a 配置存在 → 注入以 config 为准（旧快照被忽略）', async () => {
+test('127a 建窗注入以 config 为准（视图/主题/设置/固定项）', async () => {
   if (!canRun()) return;
-  const { cfg, grid, pins } = await runScenario({ withConfig: true });
-  assert.strictEqual(cfg.viewPrefs.viewMode, 'grid', '视图模式应来自配置（快照写的是 list）');
-  assert.strictEqual(cfg.viewPrefs.iconSize, 96, '图标大小应来自配置（快照写的是 48）');
-  assert.deepStrictEqual(cfg.pinnedDirs, [{ name: 'CONFIG_MARKER', path: '/tmp', isDir: true }],
-    '固定项应来自 state.json（不是 SNAPSHOT_MARKER）');
-  assert.strictEqual(cfg.theme?.darkMode, true, '明暗应来自配置（快照写的是 false）');
-  assert.strictEqual(cfg.settings.searchGroupByDir, false, '搜索分组应来自配置（快照写的是 true）');
-  assert.strictEqual(cfg.settings.locale, 'zh-CN', '语言应来自配置');
-  assert.strictEqual(grid, true, '选择器应按配置渲染为网格视图');
-  assert.deepStrictEqual(pins, ['CONFIG_MARKER'], `固定项标签应来自配置：${JSON.stringify(pins)}`);
+  await withServiceApp(async (app) => {
+    const cfg = await app.cfg();
+    assert.strictEqual(cfg.viewPrefs.viewMode, 'grid', '视图模式应来自配置');
+    assert.strictEqual(cfg.viewPrefs.iconSize, 96, '图标大小应来自配置');
+    assert.deepStrictEqual(cfg.pinnedDirs, [{ name: 'CONFIG_MARKER', path: '/tmp', isDir: true }],
+      '固定项应来自 state.json');
+    assert.strictEqual(cfg.theme?.darkMode, true, '明暗应来自配置');
+    assert.strictEqual(cfg.settings.searchGroupByDir, false, '搜索分组应来自配置');
+    assert.strictEqual(cfg.settings.locale, 'zh-CN', '语言应来自配置');
+
+    const grid = await app.evaluate(
+      "!!document.querySelector('.file-list-item')?.classList.contains('file-grid-item')",
+    );
+    assert.strictEqual(grid, true, '选择器应按配置渲染为网格视图');
+    const pins = await app.evaluate(
+      "[...document.querySelectorAll('.sidebar-pin-label')].map((el) => el.textContent.trim())",
+    );
+    assert.deepStrictEqual(pins, ['CONFIG_MARKER'], `固定项标签应来自配置：${JSON.stringify(pins)}`);
+  });
 });
 
-test('127b 只有旧快照（配置 fresh）→ 注入回落快照', async () => {
+test('127b 配置热更新 → 打开中的选择器实时跟随（步 6d 唯一实时通道）', async () => {
   if (!canRun()) return;
-  const { cfg, grid, pins } = await runScenario({ withConfig: false });
-  assert.strictEqual(cfg.viewPrefs.viewMode, 'list', '没有配置时应使用快照的列表视图');
-  assert.strictEqual(cfg.viewPrefs.iconSize, 48, '没有配置时应使用快照的图标大小');
-  assert.deepStrictEqual(cfg.pinnedDirs, [{ name: 'SNAPSHOT_MARKER', path: '/home', isDir: true }],
-    '没有配置时固定项应来自快照');
-  assert.strictEqual(cfg.theme?.darkMode, false, '没有配置时明暗应来自快照');
-  assert.strictEqual(cfg.settings.searchGroupByDir, true, '没有配置时搜索分组应来自快照');
-  assert.strictEqual(grid, false, '选择器应按快照渲染为列表视图');
-  assert.deepStrictEqual(pins, ['SNAPSHOT_MARKER'], `固定项标签应来自快照：${JSON.stringify(pins)}`);
+  await withServiceApp(async (app) => {
+    // 初始 grid（建窗注入）
+    assert.strictEqual(await app.evaluate(
+      "!!document.querySelector('.file-list-item')?.classList.contains('file-grid-item')",
+    ), true);
+
+    // 视图模式：配置改 list → 配置监听重载 → picker:view-prefs-changed
+    app.updateConfig({ 'settings.viewMode': 'list' });
+    await waitFor('选择器实时切到列表', async () => (await app.evaluate(
+      "!!document.querySelector('.file-list-item') && !document.querySelector('.file-list-item').classList.contains('file-grid-item')",
+    )) === true, 20000);
+
+    // 固定项：配置换一个目录 → picker:pinned-dirs-changed
+    app.updateConfig({
+      'sidebar.pinned': [{ name: 'LIVE_MARKER', path: '/home', isDir: true }],
+    });
+    await waitFor('选择器实时更新固定项', async () => {
+      const labels = await app.evaluate(
+        "[...document.querySelectorAll('.sidebar-pin-label')].map((el) => el.textContent.trim())",
+      );
+      return JSON.stringify(labels) === JSON.stringify(['LIVE_MARKER']);
+    }, 20000);
+
+    // 语言：zh-CN → en-US（标题实时切换，证明 picker:settings-changed 到达）
+    // FileChooser 未声明 directory/multiple → 默认 file 模式，英文标题为 Select File
+    const zhTitle = await app.evaluate('document.title');
+    assert.ok(zhTitle && !zhTitle.startsWith('Select'), `初始应为中文标题：${zhTitle}`);
+    app.updateConfig({ 'settings.locale': 'en-US' });
+    await waitFor('选择器标题实时切换语言', async () => (await app.evaluate('document.title')) === 'Select File', 20000);
+  });
 });
 
 // ── 运行 ────────────────────────────────────────────────────────────────────

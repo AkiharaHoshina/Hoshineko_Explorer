@@ -9,10 +9,10 @@
  * 配置存储落地后，**权威源是 `config.json` / `state.json`**。本模块把
  * 「配置 → 选择器注入字段」的映射与 4 个 sanitize 集中在一处：
  *
- * - 有配置时用配置值；稀疏存储下缺键回落 schema 默认值（缺键 = 用户从未改过）；
- * - `fresh`（两份文件都不存在，例如尚未升级到配置存储的旧 GUI）时返回空字段
- *   并标记全部字段仍需回落快照——双读一期的过渡语义，步 6d 删掉快照后
- *   `fallback` 列表自然为空；
+ * - 配置是**唯一来源**（v0 步 6d 已删除 4 份快照）：稀疏存储下缺键回落
+ *   schema 默认值（缺键 = 用户从未改过）；
+ * - `fresh`（两份文件都不存在）或字段尚未迁移（`settingsExists=false`）时
+ *   **不注入该字段**，由渲染层回落自己的 localStorage；
  * - `settings` 与 `state` 分文件存放，可能只存在一边（`settingsExists=false`
  *   但 `state.json` 已因最近访问列表建出来）：视图/主题/设置三项按
  *   `settingsExists` 判定是否可用，固定项按 `sidebar.pinned` 是否存在单独判定。
@@ -60,10 +60,7 @@ export interface PickerInjectionSnapshot {
   settingsExists: boolean;
 }
 
-/** 选择器注入字段名（`pickerConfig` 的 4 个主进程注入字段） */
-export type PickerInjectionField = 'pinnedDirs' | 'viewPrefs' | 'theme' | 'settings';
-
-/** 从配置派生出的注入字段（只含配置能给的部分） */
+/** 从配置派生出的注入字段（只含配置能给出的部分） */
 export interface PickerInjectionFields {
   /** 侧边栏固定目录（已过滤虚拟路径）；显式空数组 = 用户确实没有固定项 */
   pinnedDirs?: PinnedDirEntry[];
@@ -74,17 +71,6 @@ export interface PickerInjectionFields {
   /** 选择器设置（搜索分组 / 完整路径 / 语言，缺键用 schema 默认值） */
   settings?: PickerSettings;
 }
-
-/** 派生结果 */
-export interface PickerInjectionDerivation {
-  /** 配置能提供的字段（已 sanitize；非法值不会出现在这里） */
-  fields: PickerInjectionFields;
-  /** 双读一期仍需从快照文件补齐的字段（`fresh` 时是全部 4 项） */
-  fallback: PickerInjectionField[];
-}
-
-/** 注入字段的固定顺序（供 fallback 列表稳定输出） */
-const ALL_FIELDS: readonly PickerInjectionField[] = ['pinnedDirs', 'viewPrefs', 'theme', 'settings'];
 
 /**
  * `PickerViewPrefs` 的 10 个字段与配置键的对应关系。
@@ -285,69 +271,43 @@ function readThemeSnapshot(source: PickerInjectionSource): Record<string, unknow
 }
 
 /**
- * 从配置派生选择器注入字段（双读一期的「配置优先」半边）。
+ * 从配置派生选择器注入字段。
  *
- * 判定规则：
- * - `fresh`：两份配置文件都不存在 → 不给任何字段，4 项全部标记 `fallback`
- *   （旧 GUI 还没写过配置，快照仍是唯一数据源）；
- * - 视图/主题/设置：`settingsExists` 为真才从配置派生（缺键回默认值）；
- *   否则标记 `fallback`，避免把「设置尚未迁移」误判成「用户全用默认值」；
+ * 判定规则（v0 步 6d 起没有快照兜底）：
+ * - `fresh`：两份配置文件都不存在 → 返回空对象（不注入，选择器用自身默认值）；
+ * - 视图/主题/设置：`settingsExists` 为真才从配置派生（缺键回 schema 默认值）；
+ *   否则不注入，避免把「设置尚未迁移」误判成「用户全用默认值」；
  * - 固定项：`sidebar.pinned` 有显式值就用（含显式空数组 = 用户确实没有
- *   固定项）；没有显式值则标记 `fallback`（`state.json` 可能还没写过）。
+ *   固定项）；没有显式值就不注入（`state.json` 可能还没写过）。
  *
- * sanitize 失败（正常不会：配置加载/写入都校验过）时同样标记 `fallback`，
- * 让调用方用快照兜底，绝不把半份数据注入选择器。
+ * sanitize 失败（正常不会：配置加载/写入都校验过）时该字段直接不注入。
  *
  * @param snapshot - 配置快照的结构子集（`status` / `settingsExists`）
  * @param source - 配置读取器
- * @returns 配置能提供的字段 + 仍需回落快照的字段列表
+ * @returns 只含配置能给出的字段
  */
 export function derivePickerInjection(
   snapshot: PickerInjectionSnapshot,
   source: PickerInjectionSource,
-): PickerInjectionDerivation {
+): PickerInjectionFields {
   const fields: PickerInjectionFields = {};
-  if (snapshot.status === 'fresh') {
-    return { fields, fallback: [...ALL_FIELDS] };
-  }
-
-  const fallback: PickerInjectionField[] = [];
+  if (snapshot.status === 'fresh') return fields;
 
   // ── 固定项：state 与 settings 分文件，单独判定 ──────────────────────────
   const pinnedRaw = source.get('sidebar.pinned');
-  if (pinnedRaw === undefined) {
-    fallback.push('pinnedDirs');
-  } else {
-    fields.pinnedDirs = sanitizePinnedDirs(pinnedRaw);
-  }
+  if (pinnedRaw !== undefined) fields.pinnedDirs = sanitizePinnedDirs(pinnedRaw);
 
   // ── 视图 / 主题 / 设置：共用 settings 文件的存在性 ───────────────────────
-  if (!snapshot.settingsExists) {
-    fallback.push('viewPrefs', 'theme', 'settings');
-    return { fields, fallback: orderFallback(fallback) };
-  }
+  if (!snapshot.settingsExists) return fields;
 
   const viewPrefs = sanitizePickerViewPrefs(readViewPrefs(source));
   if (viewPrefs) fields.viewPrefs = viewPrefs;
-  else fallback.push('viewPrefs');
 
   const theme = sanitizeThemeSnapshot(readThemeSnapshot(source));
   if (theme) fields.theme = theme;
-  else fallback.push('theme');
 
   const settings = sanitizePickerSettings(readPickerSettings(source));
   if (settings) fields.settings = settings;
-  else fallback.push('settings');
 
-  return { fields, fallback: orderFallback(fallback) };
-}
-
-/**
- * 按固定顺序排列 fallback 字段（输出稳定，便于断言与日志）。
- *
- * @param fields - 已标记的字段
- * @returns 按 `ALL_FIELDS` 顺序去重后的列表
- */
-function orderFallback(fields: PickerInjectionField[]): PickerInjectionField[] {
-  return ALL_FIELDS.filter((field) => fields.includes(field));
+  return fields;
 }

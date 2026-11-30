@@ -1,15 +1,15 @@
 /**
- * e2e 33：选择器/保存器显示偏好注入与实时继承（viewPrefs 快照链路）。
- * - GUI 渲染进程经 `app:set-picker-view-prefs` 上报只读显示偏好 →
- *   主进程落盘快照；
+ * e2e 33：选择器/保存器配置注入与实时继承（viewPrefs 链路，v0 步 6d）。
+ * - GUI 把显示偏好写进配置（`h.setConfig`），主进程从 config 派生；
  * - 选择器窗口（picker:open）与 portal SaveFile（保存器）读取配置时
  *   拿到主进程注入的 viewPrefs（userData 隔离下 localStorage 读不到
  *   GUI 的视图模式），文件区按注入值渲染列表/网格；
- * - **实时继承**：选择器打开中，GUI 改动经主进程快照监听广播
+ * - **实时继承**：选择器打开中，配置变化经主进程广播
  *   （picker:view-prefs-changed / picker:pinned-dirs-changed），
  *   不重开窗口即切换视图模式 / 侧边栏固定目录。
- * 注意：断言用「setPickerViewPrefs 注入」而非 localStorage——harness
- * 所有窗口共享同一 session，若直接写 localStorage 会掩盖注入链路本身。
+ * 注意：断言用「配置注入」而非 localStorage——harness 所有窗口共享同一
+ * session，若直接写 localStorage 会掩盖注入链路本身。种子走 `h.setConfig`
+ * （服务模式语义：打开中的选择器经配置广播实时跟随）。
  */
 const h = require('./harness.cjs');
 const path = require('path');
@@ -25,11 +25,7 @@ const path = require('path');
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
     // 模拟 GUI 切换视图模式为列表（App.tsx 在真实运行时经同一通道上报）
-    await h.js(win, `window.electron.setPickerViewPrefs({
-      viewMode: 'list', iconSize: 64, showHiddenFiles: true,
-      filledIcons: false, marqueeEnabled: true,
-      sortBy: 'name', sortOrder: 'asc', groupingEnabled: true,
-    })`);
+    h.setConfig({ 'settings.viewMode': 'list', 'settings.iconSize': 64, 'settings.showHiddenFiles': true, 'settings.filledIcons': false, 'settings.marqueeEnabled': true, 'settings.sortBy': 'name', 'settings.sortOrder': 'asc', 'settings.groupingEnabled': true });
 
     // 内置选择器（picker:open）：配置应注入显示偏好，文件区渲染列表模式
     await h.js(win, `window.__pickerResult = window.electron.openPicker({ mode: 'items' }).then((p) => { window.__pickerResult = p; return p; }); true`);
@@ -56,11 +52,7 @@ const path = require('path');
     );
 
     // 实时继承：选择器打开中，GUI 切换视图模式 → 广播到达，不重开窗口即切换
-    await h.js(win, `window.electron.setPickerViewPrefs({
-      viewMode: 'grid', iconSize: 64, showHiddenFiles: true,
-      filledIcons: false, marqueeEnabled: true,
-      sortBy: 'name', sortOrder: 'asc', groupingEnabled: true,
-    })`);
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64, 'settings.showHiddenFiles': true, 'settings.filledIcons': false, 'settings.marqueeEnabled': true, 'settings.sortBy': 'name', 'settings.sortOrder': 'asc', 'settings.groupingEnabled': true });
     await h.waitFor(picker, `!!document.querySelector('.file-list-item')?.classList.contains('file-grid-item')`);
     h.assert.strictEqual(
       (await h.js(picker, `!!document.querySelector('.file-list-item')?.classList.contains('file-grid-item')`)).value ?? false,
@@ -71,9 +63,9 @@ const path = require('path');
     // 实时继承：GUI 固定目录变化 → 侧边栏实时出现（选择器不重开）
     const pin1 = path.join(dir, 'PinnedFolder');
     h.makeFileTree(dir, { 'PinnedFolder/a.txt': 'x' });
-    await h.js(win, `window.electron.setPinnedDirs([
-      { name: 'PinnedFolder', path: ${JSON.stringify(pin1)}, isDir: true },
-    ])`);
+    h.setConfig({
+      'sidebar.pinned': [{ name: 'PinnedFolder', path: pin1, isDir: true }],
+    });
     await h.waitFor(picker, `document.querySelectorAll('.sidebar-pin-label').length === 1`);
     const pinTarget = await h.js(picker, `document.querySelector('.sidebar-pin-label')?.closest('.sidebar-item')?.dataset.sidebarTarget`);
     h.assert.strictEqual(pinTarget.value, `place:${pin1}`, '打开中的选择器侧边栏应实时显示新固定目录');
@@ -89,11 +81,7 @@ const path = require('path');
     }
 
     // 网格模式回归：重新上报 grid，新选择器应渲染网格
-    await h.js(win, `window.electron.setPickerViewPrefs({
-      viewMode: 'grid', iconSize: 64, showHiddenFiles: true,
-      filledIcons: false, marqueeEnabled: true,
-      sortBy: 'name', sortOrder: 'asc', groupingEnabled: true,
-    })`);
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64, 'settings.showHiddenFiles': true, 'settings.filledIcons': false, 'settings.marqueeEnabled': true, 'settings.sortBy': 'name', 'settings.sortOrder': 'asc', 'settings.groupingEnabled': true });
     await h.js(win, `window.electron.openPicker({ mode: 'items' }).catch(() => null); true`);
     let gridPicker = null;
     {
@@ -138,11 +126,7 @@ const path = require('path');
     const fcIface = fc.getInterface('org.freedesktop.impl.portal.FileChooser');
 
     // 保存器用列表模式验证
-    await h.js(win, `window.electron.setPickerViewPrefs({
-      viewMode: 'list', iconSize: 64, showHiddenFiles: true,
-      filledIcons: false, marqueeEnabled: true,
-      sortBy: 'name', sortOrder: 'asc', groupingEnabled: true,
-    })`);
+    h.setConfig({ 'settings.viewMode': 'list', 'settings.iconSize': 64, 'settings.showHiddenFiles': true, 'settings.filledIcons': false, 'settings.marqueeEnabled': true, 'settings.sortBy': 'name', 'settings.sortOrder': 'asc', 'settings.groupingEnabled': true });
     const savePromise = fcIface.SaveFile(
       '/org/freedesktop/portal/desktop/request/e2e/33',
       'com.example.e2e',

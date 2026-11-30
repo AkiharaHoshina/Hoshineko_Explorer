@@ -1,13 +1,12 @@
 /**
  * e2e 41：选择器/保存器同步规则（立即同步组 + 变更即同步组）。
- * - 立即同步组：`app:set-picker-view-prefs`（viewMode/iconSize/隐藏文件/
- *   实心图标/跑马灯/分类/排序/控件组折叠…）——选择器创建时注入、
- *   打开中经广播实时跟随；
- * - 变更即同步组：`app:set-picker-settings`（searchGroupByDir /
- *   showFullPathTitle / locale）——选择器创建时注入 config.settings，
- *   打开中经广播实时跟随，搜索结果按目录分组渲染（groupByDir 组头）。
- *   原「确认时同步组」：设置页面化（v4.0.1000）后无确定/取消，
- *   主窗口一动就上报。
+ * v0 步 6d 起注入与广播都来自配置存储（不再有 4 份快照 / 上报 IPC）。
+ * - 立即同步组：视图/排序 10 键（viewMode/iconSize/隐藏文件/实心图标/
+ *   跑马灯/分类/排序/控件组折叠…）——选择器创建时注入、打开中经广播
+ *   实时跟随；
+ * - 变更即同步组：searchGroupByDir / showFullPathTitle / locale ——
+ *   选择器创建时注入 config.settings，打开中经广播实时跟随，搜索结果
+ *   按目录分组渲染（groupByDir 组头）。
  * 规则文档见 docs/选择器同步规则.md。
  */
 const h = require('./harness.cjs');
@@ -23,11 +22,7 @@ const h = require('./harness.cjs');
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
     // ── 立即同步组：分类/排序随主窗口立即同步 ──
-    await h.js(win, `window.electron.setPickerViewPrefs({
-      viewMode: 'grid', iconSize: 64, showHiddenFiles: true,
-      filledIcons: false, marqueeEnabled: true,
-      sortBy: 'size', sortOrder: 'desc', groupingEnabled: false,
-    })`);
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64, 'settings.showHiddenFiles': true, 'settings.filledIcons': false, 'settings.marqueeEnabled': true, 'settings.sortBy': 'size', 'settings.sortOrder': 'desc', 'settings.groupingEnabled': false });
 
     await h.js(win, `window.electron.openPicker({ mode: 'items' }); true`);
     let picker = null;
@@ -49,15 +44,11 @@ const h = require('./harness.cjs');
     h.assert.strictEqual(cfg.value.viewPrefs.groupingEnabled, false, '注入的分类开关应为 false');
 
     // 立即组实时广播：主窗口开分类 → 打开中的选择器立即出现分组头
-    await h.js(win, `window.electron.setPickerViewPrefs({
-      viewMode: 'grid', iconSize: 64, showHiddenFiles: true,
-      filledIcons: false, marqueeEnabled: true,
-      sortBy: 'size', sortOrder: 'desc', groupingEnabled: true,
-    })`);
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64, 'settings.showHiddenFiles': true, 'settings.filledIcons': false, 'settings.marqueeEnabled': true, 'settings.sortBy': 'size', 'settings.sortOrder': 'desc', 'settings.groupingEnabled': true });
     await h.waitFor(picker, `document.querySelectorAll('.file-group-header').length > 0`, 8000);
 
     // ── 变更即同步组：搜索分类 + 标题栏完整路径 ──
-    await h.js(win, `window.electron.setPickerSettings({ searchGroupByDir: true, showFullPathTitle: true })`);
+    h.setConfig({ 'settings.searchGroupByDir': true, 'settings.showFullPathTitle': true });
     // 第二个选择器：创建时注入 config.settings（initialPath 定位到沙箱目录）
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
     let picker2 = null;
@@ -81,7 +72,7 @@ const h = require('./harness.cjs');
 
     // 实时广播（确认时组）：主窗口确认关闭完整路径 → 打开中的选择器
     // 标题回落为仅模式标题（不含目录路径）
-    await h.js(win, `window.electron.setPickerSettings({ searchGroupByDir: true, showFullPathTitle: false })`);
+    h.setConfig({ 'settings.searchGroupByDir': true, 'settings.showFullPathTitle': false });
     {
       const start = Date.now();
       let reverted = false;
@@ -100,11 +91,7 @@ const h = require('./harness.cjs');
     h.assert.ok(sr.ok && sr.value.results.length > 0, '搜索应返回结果');
     // 搜索前把分组开关注入 false：搜索态下分组按钮仍强制高亮（证明
     // 高亮来自搜索分类强制而非继承分组开关）
-    await h.js(win, `window.electron.setPickerViewPrefs({
-      viewMode: 'grid', iconSize: 64, showHiddenFiles: true,
-      filledIcons: false, marqueeEnabled: true,
-      sortBy: 'size', sortOrder: 'desc', groupingEnabled: false,
-    })`);
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64, 'settings.showHiddenFiles': true, 'settings.filledIcons': false, 'settings.marqueeEnabled': true, 'settings.sortBy': 'size', 'settings.sortOrder': 'desc', 'settings.groupingEnabled': false });
     // X8-A 选择器三态状态机（review 16 #2 定案）：面包屑 → 编辑 →
     // 进入搜索 → 搜索态输词（88 号手法；搜索态无 .omnibar-trigger）
     await h.clickEl(picker2, '.omnibar-trigger');

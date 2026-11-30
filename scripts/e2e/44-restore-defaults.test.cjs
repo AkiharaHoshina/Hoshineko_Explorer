@@ -7,7 +7,7 @@
  *   文本关/搜索分类开/home 占用关/文件预览关/目录大小计算开），且
  *   确定（点底部确定按钮退出）不会把旧的对话框内预览盖回去；
  * - 滚动文本/文件预览开关确认时生效（对话框内切换只改预览）；
- * - 选择器语言同步：pickerSettings.locale 注入 + 广播，标题实时切换
+ * - 选择器语言同步：settings.locale 注入 + 广播，标题实时切换
  *   语言（渲染期派生，不再停留在挂载时语言）。
  */
 const h = require('./harness.cjs');
@@ -222,8 +222,8 @@ const h = require('./harness.cjs');
       `恢复默认不得清空最近访问：${recent.value}`,
     );
 
-    // ── 选择器语言同步（pickerSettings.locale 注入 + 广播）──
-    await h.js(win, `window.electron.setPickerSettings({ searchGroupByDir: true, showFullPathTitle: false, locale: 'en-US' })`);
+    // ── 选择器语言同步（settings.locale 注入 + 广播）──
+    h.setConfig({ 'settings.searchGroupByDir': true, 'settings.showFullPathTitle': false, 'settings.locale': 'en-US' });
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
     let picker = null;
     {
@@ -239,7 +239,7 @@ const h = require('./harness.cjs');
     // 注入语言 en-US：标题为英文（渲染期派生，服务模式快照注入）
     await h.waitFor(picker, `document.title === 'Select Items'`, 8000);
     // 广播切换 zh-CN：打开中的选择器标题实时切换语言
-    await h.js(win, `window.electron.setPickerSettings({ searchGroupByDir: true, showFullPathTitle: false, locale: 'zh-CN' })`);
+    h.setConfig({ 'settings.searchGroupByDir': true, 'settings.showFullPathTitle': false, 'settings.locale': 'zh-CN' });
     await h.waitFor(picker, `document.title === '选择项目'`, 8000);
   });
 

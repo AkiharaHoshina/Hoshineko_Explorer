@@ -41,8 +41,7 @@ export interface PinnedDirEntry {
 }
 
 /**
- * 选择器窗口的显示偏好（主进程注入；服务模式配置优先，配置不可用时
- * 回落 `picker-prefs.json` 快照——双读一期）。
+ * 选择器窗口的显示偏好（主进程注入；服务模式从 config.json 派生）。
  * 只含选择器**只读**跟随主窗口的字段——排序/分组在选择器内可调
  * （写入常驻进程自己的 localStorage 并持久），故不在快照内。
  */
@@ -78,10 +77,10 @@ export interface PickerViewPrefs {
 }
 
 /**
- * 选择器设置快照（主进程注入；服务模式配置优先，配置不可用时回落
- * `picker-settings.json` 快照）。变更即同步组（原「确认时同步组」）：
- * 搜索分类、标题栏完整路径、语言——设置页面化后无「确定/取消」，
- * 主窗口一变即同步（见 docs/选择器同步规则.md）。
+ * 选择器设置快照（主进程注入；服务模式从 config.json 派生）。
+ * 变更即同步组（原「确认时同步组」）：搜索分类、标题栏完整路径、语言——
+ * 设置页面化后无「确定/取消」，主窗口一变即同步
+ * （见 docs/选择器同步规则.md）。
  */
 export interface PickerSettings {
   /** 搜索结果按所在目录分组 */
@@ -97,8 +96,7 @@ export interface PickerSettings {
 }
 
 /**
- * 主题快照（主进程注入；服务模式配置优先，配置不可用时回落
- * `theme-snapshot.json` 快照）：
+ * 主题快照（主进程注入；服务模式从 config.json 派生）：
  * 选择器/保存器窗口在服务模式常驻进程内 userData 隔离、读不到 GUI 的
  * localStorage——注入快照才能跟随主窗口的颜色主题与明暗模式。
  * config 为 settings.theme 的 sanitize 后结构（字段与 ThemeConfig 一致）。

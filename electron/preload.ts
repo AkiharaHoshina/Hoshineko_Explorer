@@ -278,16 +278,6 @@ contextBridge.exposeInMainWorld('electron', {
   openPicker: (options: { mode: 'file' | 'folder' | 'files' | 'items' }) => ipcRenderer.invoke('picker:open', options),
   getPickerConfig: () => ipcRenderer.invoke('picker:get-config'),
   resolvePicker: (paths: string[] | null) => ipcRenderer.invoke('picker:resolve', paths),
-  /** 上报侧边栏固定项（主进程落盘快照，供服务模式选择器窗口显示固定目录） */
-  setPinnedDirs: (pinnedDirs: unknown) => ipcRenderer.invoke('app:set-pinned-dirs', pinnedDirs),
-  /** 上报选择器显示偏好（主进程落盘快照，供服务模式选择器窗口跟随视图模式等只读设置） */
-  setPickerViewPrefs: (prefs: unknown) => ipcRenderer.invoke('app:set-picker-view-prefs', prefs),
-  /** 上报主题快照（settings.theme 配置 + settings.darkMode）：落盘供服务模式选择器/保存器注入 */
-  setThemeSnapshot: (config: unknown, darkMode: boolean | null) =>
-    ipcRenderer.invoke('app:set-theme-snapshot', { config, darkMode }),
-  /** 上报选择器设置快照（确认时同步组，如搜索分类；locale 可选）：设置确认时落盘 */
-  setPickerSettings: (settings: { searchGroupByDir: boolean; showFullPathTitle: boolean; locale?: string }) =>
-    ipcRenderer.invoke('app:set-picker-settings', settings),
   readFile: (path: string) => ipcRenderer.invoke('fs:read-file', path),
   readPreviewText: (path: string) => ipcRenderer.invoke('fs:read-preview-text', path),
   listArchive: (path: string, requestId?: string) => ipcRenderer.invoke('fs:list-archive', path, requestId),

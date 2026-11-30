@@ -133,29 +133,26 @@ export interface PickerConfig {
   /** 保存模式确定按钮文案覆盖（portal accept_label；缺省用 i18n 确定） */
   acceptLabel?: string;
   /**
-   * 侧边栏固定目录列表。**仅主进程注入**（服务模式：配置优先，配置不可用时
-   * 回落 `sidebar-pinned.json` 快照）：sanitizeOptions 白名单忽略调用方传入的
+   * 侧边栏固定目录列表。**仅主进程注入**（服务模式：从 `state.json` 的
+   * `sidebar.pinned` 派生）：sanitizeOptions 白名单忽略调用方传入的
    * 该字段，第三方无法伪造固定项。
    */
   pinnedDirs?: PinnedDirEntry[];
   /**
    * 选择器显示偏好。**仅主进程注入**——服务模式常驻进程 userData 隔离，
-   * 读不到 GUI 的 localStorage：配置存储 v0 步 6c 起从 `config.json` 派生
-   * （缺键回 schema 默认值），配置不可用时回落 `picker-prefs.json` 快照
-   * （双读一期）。调用方传入该字段一律丢弃（白名单不包含）。
+   * 读不到 GUI 的 localStorage：从 `config.json` 派生（缺键回 schema
+   * 默认值）。调用方传入该字段一律丢弃（白名单不包含）。
    */
   viewPrefs?: PickerViewPrefs;
   /**
    * 主题快照（颜色配置 + 明暗）。**仅主进程注入**——服务模式常驻进程
    * userData 隔离，读不到 GUI 的 `settings.theme` / `settings.darkMode`：
-   * 步 6c 起从配置派生，配置不可用时回落 `theme-snapshot.json` 快照
-   * （双读一期）。调用方传入该字段一律丢弃（白名单不包含）。
+   * 从配置派生。调用方传入该字段一律丢弃（白名单不包含）。
    */
   theme?: PickerThemeSnapshot;
   /**
    * 选择器设置快照（变更即同步组，如搜索分类）。**仅主进程注入**——
-   * 步 6c 起从配置派生，配置不可用时回落 `picker-settings.json` 快照
-   * （双读一期）。调用方传入该字段一律丢弃（白名单不包含）。
+   * 从配置派生。调用方传入该字段一律丢弃（白名单不包含）。
    */
   settings?: PickerSettings;
 }

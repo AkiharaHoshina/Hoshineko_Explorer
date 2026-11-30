@@ -1,10 +1,10 @@
 /**
  * e2e 32：选择器/保存器侧边栏固定目录注入（pinnedDirs 快照链路）。
- * - GUI 渲染进程经 `app:set-pinned-dirs` 上报固定项 → 主进程落盘快照；
+ * - 固定项写在配置 `sidebar.pinned`，主进程派生出 picker 注入值；
  * - 选择器窗口（picker:open）与 portal SaveFile（保存器）读取配置时
  *   拿到主进程注入的 pinnedDirs（userData 隔离下 localStorage 读不到），
  *   侧边栏渲染固定目录并可点击导航。
- * 注意：断言用「setPinnedDirs 注入」而非 localStorage——harness 所有
+ * 注意：断言用「配置注入的固定项」而非 localStorage——harness 所有
  * 窗口共享同一 session，若直接写 localStorage 会掩盖注入链路本身。
  */
 const h = require('./harness.cjs');
@@ -22,11 +22,13 @@ const path = require('path');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
-    // 模拟 GUI 固定两个目录（App.tsx 在真实运行时经同一通道上报）
-    await h.js(win, `window.electron.setPinnedDirs([
-      { name: 'PinnedFolder', path: ${JSON.stringify(pin1)}, isDir: true },
-      { name: 'SecondPin', path: ${JSON.stringify(pin2)}, isDir: true },
-    ])`);
+    // 模拟 GUI 固定两个目录（走配置存储；选择器注入从 sidebar.pinned 派生）
+    h.setConfig({
+      'sidebar.pinned': [
+        { name: 'PinnedFolder', path: pin1, isDir: true },
+        { name: 'SecondPin', path: pin2, isDir: true },
+      ],
+    });
 
     // 内置选择器（picker:open）：配置应注入固定目录
     await h.js(win, `window.__pickerResult = window.electron.openPicker({ mode: 'items' }).then((p) => { window.__pickerResult = p; return p; }); true`);

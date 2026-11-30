@@ -166,7 +166,7 @@ export const FilePicker: React.FC = () => {
   const [localShowFullPathTitle] = useLocalStorage<boolean>('settings.showFullPathTitle', false);
   /**
    * 服务模式实时广播状态（undefined = 尚无广播）：
-   * 常驻进程监听 GUI 快照文件，变化即经
+   * 常驻进程监听配置变化，变化即经
    * onPickerViewPrefsChanged / onPickerPinnedDirsChanged /
    * onPickerThemeChanged 推送——打开中的选择器/保存器实时跟随 GUI，
    * 不再只在创建时继承。
@@ -227,7 +227,7 @@ export const FilePicker: React.FC = () => {
 
   /**
    * 只读显示偏好数据源：优先取实时广播（服务模式）与主进程注入的
-   * config.viewPrefs（服务模式创建时从快照补齐——否则视图模式永远
+   * config.viewPrefs（服务模式建窗时从配置派生——否则视图模式永远
    * 停在默认网格）；GUI 模式两者皆无，回落共享 session 的 localStorage
    * （含 storage 事件实时同步）。分类/排序随主窗口立即同步（立即
    * 同步组，见 docs/选择器同步规则.md）：注入值存在时优先生效——选择器内的
@@ -244,15 +244,15 @@ export const FilePicker: React.FC = () => {
   const [localSortBy, setLocalSortBy] = useLocalStorage<'name' | 'size' | 'date'>('settings.sortBy', 'name');
   const [localSortOrder, setLocalSortOrder] = useLocalStorage<'asc' | 'desc'>('settings.sortOrder', 'asc');
   const [localGroupingEnabled, setLocalGroupingEnabled] = useLocalStorage<boolean>('settings.groupingEnabled', true);
-  /** 有效分类/排序：注入（主窗口快照）优先，GUI 模式回落共享 localStorage */
+  /** 有效分类/排序：注入（配置派生）优先，GUI 模式回落共享 localStorage */
   const sortBy = viewPrefs?.sortBy ?? localSortBy;
   const sortOrder = viewPrefs?.sortOrder ?? localSortOrder;
   const groupingEnabled = viewPrefs?.groupingEnabled ?? localGroupingEnabled;
-  /** 控件组折叠：会话覆盖 > 注入快照 > 本地 localStorage（GUI 模式共享） */
+  /** 控件组折叠：会话覆盖 > 注入值 > 本地 localStorage（GUI 模式共享） */
   const [localSortControlsCollapsed, setLocalSortControlsCollapsed] = useLocalStorage<boolean>('settings.sortControlsCollapsed', false);
   const sortControlsCollapsed = sortControlsCollapsedOverride ?? viewPrefs?.sortControlsCollapsed ?? localSortControlsCollapsed;
   /**
-   * 地址栏按钮自动收缩（设置 → 外观，立即同步组）：注入快照优先
+   * 地址栏按钮自动收缩（设置 → 外观，立即同步组）：注入值优先
    * （主窗口为权威），GUI 模式回落共享 localStorage——选择器无该
    * 设置的写入口，无会话覆盖（与 sortControlsCollapsed 不同）。
    */
@@ -323,7 +323,7 @@ export const FilePicker: React.FC = () => {
   }, [applyIconZoom]);
   /**
    * 选择器设置（确认时同步组）：优先取实时广播与主进程注入的
-   * config.settings（服务模式从快照补齐）；GUI 模式两者皆无，回落
+   * config.settings（服务模式从配置派生）；GUI 模式两者皆无，回落
    * 共享 session 的 localStorage（含 storage 事件实时同步——主窗口
    * 设置确定后即生效，新建窗口打开时亦取当前值）。
    */
@@ -336,7 +336,7 @@ export const FilePicker: React.FC = () => {
   /**
    * 服务模式语言同步（确认时同步组 locale）：常驻进程选择器窗口
    * userData 隔离，i18n 语言默认跟随系统；GUI 在设置里确定语言后经
-   * 快照注入 + 广播到达，这里把注入值应用到 i18n 模块（白名单校验：
+   * 配置注入 + 广播到达，这里把注入值应用到 i18n 模块（白名单校验：
    * 未知代码忽略回落自身）。GUI 模式无注入，走共享 localStorage 的
    * storage 事件同步（i18n 模块内建）。
    */
@@ -361,7 +361,7 @@ export const FilePicker: React.FC = () => {
   }, [displayTitle]);
   /**
    * 侧边栏固定目录数据源：优先取实时广播与主进程注入的
-   * config.pinnedDirs（服务模式从快照补齐）；GUI 模式回落共享
+   * config.pinnedDirs（服务模式从配置派生）；GUI 模式回落共享
    * session 的 localStorage（含 storage 事件实时同步）。
    */
   const pinnedDirs: SidebarPinnedItem[] = livePinnedDirs ?? config?.pinnedDirs ?? localPinnedDirs;
@@ -369,7 +369,7 @@ export const FilePicker: React.FC = () => {
   const [localThemeConfig] = useLocalStorage<ThemeConfig | null>('settings.theme', null);
   /**
    * 主题数据源：优先取实时广播（服务模式）与主进程注入的
-   * config.theme（服务模式创建时从快照补齐——常驻进程 userData 隔离
+   * config.theme（服务模式建窗时从配置派生——常驻进程 userData 隔离
    * 读不到 GUI 的 settings.theme，选择器/保存器会永远显示默认主题）；
    * GUI 模式两者皆无，回落共享 session 的 localStorage（含 storage
    * 事件实时同步）。
@@ -388,7 +388,7 @@ export const FilePicker: React.FC = () => {
 
   /**
    * 明暗模式（服务模式注入/广播时）：nativeTheme 是进程级全局状态——
-   * 常驻进程只服务选择器/保存器窗口，直接按其快照设置即可让所有
+   * 常驻进程只服务选择器/保存器窗口，直接按其注入值设置即可让所有
    * 打开中的选择器跟随 GUI 明暗。GUI 模式无注入，跳过（主窗口已全局
    * 设置）。
    * null（跟随系统）与主窗口同一条后端检测链显式落值（v0.11.31 的

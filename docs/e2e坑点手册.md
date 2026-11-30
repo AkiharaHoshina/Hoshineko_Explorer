@@ -227,6 +227,14 @@
     应用随后的一次写入覆盖。做法：`h.setConfig(...)` 放在 `createTestWindow` 之前。
     `sidebar.pinned` 之类只在用户操作时写，可以中途种。
 
+  - **`picker:*` 广播只在服务模式发**（v0 步 6d，e2e 43）：
+    harness 的 `broadcastPickerConfig()` 必须与真实 main.ts 一样受
+    「服务模式」gate 约束（`h.setPickerConfigInjection(false)` 后不发），
+    否则主窗口任意一次配置写入（如 `dashboard.recent`）都会把配置默认值
+    推给 GUI 模式的选择器，`settings.showFullPathTitle` 之类的
+    localStorage/storage 回落断言会被静默覆盖。另外 picker 建窗前如果
+    localStorage 已有 `settings.*`，preload 迁移会把它们写进配置——之后
+    「再写 localStorage」不再改变 picker 的读取源，用例要改用 `h.setConfig`。
   - **影子副本的 `storage` 事件是回声，不能回写配置**（v0 步 6b，e2e 94）：
     配置广播 → 各窗口写影子副本 → 别的窗口收到 `storage` 事件。若把它当
     「另一个窗口的用户改动」再 `config:set`，一条晚到的旧回声就能把刚写入的

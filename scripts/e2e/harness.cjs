@@ -118,28 +118,27 @@ const pickerConfigByWindow = new WeakMap();
 const watchListenersByWindow = new WeakMap();
 /** 设备卸载/弹出前的释放回调记录（与 main.ts 的 releaseDevicePins 同位置接线） */
 const releasePinCalls = [];
-/** 固定项快照缓存与文件（与 main.ts 的 app:set-pinned-dirs / loadPinnedSnapshot 同步） */
-let pinnedSnapshotCache = null;
-const pinnedSnapshotFile = () => path.join(app.getPath('userData'), 'sidebar-pinned.json');
-/** 选择器显示偏好快照缓存与文件（与 main.ts 的 app:set-picker-view-prefs 同步） */
-let pickerViewPrefsCache = null;
-const pickerViewPrefsFile = () => path.join(app.getPath('userData'), 'picker-prefs.json');
-/** 选择器设置快照缓存与文件（与 main.ts 的 app:set-picker-settings 同步，确认时同步组） */
-let pickerSettingsCache = null;
-const pickerSettingsFile = () => path.join(app.getPath('userData'), 'picker-settings.json');
-/** 主题快照缓存与文件（与 main.ts 的 app:set-theme-snapshot / loadThemeSnapshot 同步） */
-let themeSnapshotCache = null;
-const themeSnapshotFile = () => path.join(app.getPath('userData'), 'theme-snapshot.json');
 /**
- * 选择器快照注入开关（默认 true = 服务模式语义）：置 false 模拟真实
- * main.ts 的 GUI 模式——选择器不注入快照，回落共享 session 的
- * localStorage（e2e 43 测此路径）。
+ * 选择器配置注入开关（默认 true = 服务模式语义）：置 false 模拟真实
+ * main.ts 的 GUI 模式——选择器不注入配置，回落共享 session 的
+ * localStorage（e2e 43/50/51/54 测此路径）。
+ *
+ * v0 步 6d 起注入源是配置存储（`derivePickerInjection`，与 main.ts 同一
+ * 模块），不再有快照文件。
  */
-let injectPickerSnapshots = true;
-/** 设置选择器快照注入开关（须在创建选择器窗口前调用） */
-function setPickerSnapshotInjection(enabled) {
-  injectPickerSnapshots = Boolean(enabled);
+let injectPickerConfig = true;
+/** 设置选择器配置注入开关（须在创建选择器窗口前调用） */
+function setPickerConfigInjection(enabled) {
+  injectPickerConfig = Boolean(enabled);
 }
+
+/**
+ * harness 的配置存储（registerIpc 内创建）：选择器注入了哪些字段从这里
+ * 派生，和真实 main.ts 用同一个 `config/pickerInjection.js`。
+ *
+ * @type {null | { snapshot: () => any, get: (key: string) => unknown }}
+ */
+let harnessConfigStore = null;
 
 /**
  * 服务模式配置快照模拟（v0 步 6b）：置 true 后新建窗口的 preload 会拿到
@@ -157,57 +156,6 @@ let restrictedConfigSnapshot = false;
  */
 function setRestrictedConfigSnapshot(enabled) {
   restrictedConfigSnapshot = Boolean(enabled);
-}
-
-/**
- * 校验选择器设置快照（与 main.ts sanitizePickerSettings 同步）：
- * 任一字段非法则整体丢弃返回 null（不注入）。locale 可选（老版本
- * 快照无该字段仍可用）：'auto' 或 `xx-XX` 形态。
- */
-function sanitizePickerSettings(input) {
-  const it = (input ?? {}) || {};
-  if (typeof it.searchGroupByDir !== 'boolean') return null;
-  if (typeof it.showFullPathTitle !== 'boolean') return null;
-  const settings = {
-    searchGroupByDir: it.searchGroupByDir,
-    showFullPathTitle: it.showFullPathTitle,
-  };
-  if (it.locale !== undefined) {
-    if (typeof it.locale !== 'string' || !/^(auto|[a-z]{2}-[A-Z]{2})$/.test(it.locale)) return null;
-    settings.locale = it.locale;
-  }
-  return settings;
-}
-
-/**
- * 校验主题快照（与 main.ts sanitizeThemeSnapshot 同步）：任一字段非法
- * 则整体丢弃返回 null（不注入）。
- */
-function sanitizeThemeSnapshot(input) {
-  const it = (input ?? {}) || {};
-  const darkMode = it.darkMode;
-  if (darkMode !== null && typeof darkMode !== 'boolean') return null;
-  const cfg = it.config;
-  if (cfg === null) return { config: null, darkMode };
-  if (typeof cfg !== 'object') return null;
-  const KINDS = new Set(['preset', 'custom', 'wallpaper', 'matugen']);
-  if (typeof cfg.kind !== 'string' || !KINDS.has(cfg.kind)) return null;
-  const config = { kind: cfg.kind };
-  for (const f of ['seed', 'presetId', 'wallpaperPath', 'matugenPath', 'scheme']) {
-    if (cfg[f] !== undefined) {
-      if (typeof cfg[f] !== 'string') return null;
-      config[f] = cfg[f];
-    }
-  }
-  if (cfg.wallpaperSource !== undefined) {
-    if (cfg.wallpaperSource !== 'auto' && cfg.wallpaperSource !== 'pick') return null;
-    config.wallpaperSource = cfg.wallpaperSource;
-  }
-  if (cfg.contrast !== undefined) {
-    if (typeof cfg.contrast !== 'number' || !Number.isFinite(cfg.contrast)) return null;
-    config.contrast = cfg.contrast;
-  }
-  return { config, darkMode };
 }
 
 /**
@@ -345,8 +293,29 @@ function registerIpc() {
   // （HOSHINEKO_E2E_CONFIG_DIR 可覆盖），绝不碰真实 ~/.config。
   const configDir = process.env.HOSHINEKO_E2E_CONFIG_DIR
     || path.join(app.getPath('userData'), 'config');
-  const configStore = require(path.join(DIST_ELECTRON, 'configStore.js'))
+  harnessConfigStore = require(path.join(DIST_ELECTRON, 'configStore.js'))
     .createConfigStore({ dir: configDir });
+  const configStore = harnessConfigStore;
+  /**
+   * 模拟 main.ts 服务模式的配置监听（`startConfigWatcher` 的 onChange）：
+   * 配置变化后把派生字段广播给所有窗口，打开中的选择器/保存器实时跟随。
+   * 与真实逻辑共用 `derivePickerInjection`，不做手工副本。
+   */
+  const broadcastPickerConfig = () => {
+    // GUI 模式模拟（injectPickerConfig=false）：真实 main.ts 只在服务模式
+    // 广播 picker:*（GUI 的选择器与主窗口共享 session，靠 config:changed /
+    // storage 同步），这里同样不发。
+    if (!injectPickerConfig) return;
+    const { derivePickerInjection } = require(path.join(DIST_ELECTRON, 'config/pickerInjection.js'));
+    const fields = derivePickerInjection(configStore.snapshot(), configStore);
+    for (const win of getWindows()) {
+      if (win.isDestroyed()) continue;
+      win.webContents.send('picker:pinned-dirs-changed', fields.pinnedDirs ?? []);
+      win.webContents.send('picker:view-prefs-changed', fields.viewPrefs ?? null);
+      win.webContents.send('picker:theme-changed', fields.theme ?? null);
+      win.webContents.send('picker:settings-changed', fields.settings ?? null);
+    }
+  };
   ipcMain.on('config:snapshot', (event) => {
     // 服务模式模拟（v0 步 6b）：只下发选择器白名单子集，restricted=true
     if (restrictedConfigSnapshot) {
@@ -389,6 +358,7 @@ function registerIpc() {
     const result = configStore.set(patch);
     if (!result.ok) throw new Error(`setConfig 失败：${JSON.stringify(result)}`);
     broadcastPatch(patch, result.revision);
+    broadcastPickerConfig();
   };
   unsetConfigImpl = (keys) => {
     const result = configStore.unset(keys);
@@ -399,6 +369,7 @@ function registerIpc() {
         win.webContents.send('config:changed', { key, removed: true, revision: result.revision });
       }
     }
+    broadcastPickerConfig();
   };
   ipcMain.handle('config:reset-settings', () => {
     flushConfigWrites();
@@ -412,6 +383,7 @@ function registerIpc() {
           win.webContents.send('config:changed', { key, removed: true, revision: result.revision });
         }
       }
+      broadcastPickerConfig();
     }
     return result;
   });
@@ -446,7 +418,10 @@ function registerIpc() {
       return idle;
     }
     const result = configStore.set(patch);
-    if (result.ok) broadcastPatch(patch, result.revision);
+    if (result.ok) {
+      broadcastPatch(patch, result.revision);
+      broadcastPickerConfig();
+    }
     for (const resolve of resolvers) resolve(result);
     return result;
   };
@@ -457,7 +432,10 @@ function registerIpc() {
     if (typeof expectedRevision === 'number') {
       flushConfigWrites();
       const result = configStore.set(patch, expectedRevision);
-      if (result.ok) broadcastPatch(patch, result.revision);
+      if (result.ok) {
+        broadcastPatch(patch, result.revision);
+        broadcastPickerConfig();
+      }
       return result;
     }
     Object.assign(pendingConfigPatch, patch);
@@ -534,111 +512,6 @@ function registerIpc() {
   ipcMain.handle('picker:get-config', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return win ? (pickerConfigByWindow.get(win) ?? null) : null;
-  });
-
-  // 与 main.ts 的 app:set-pinned-dirs 同步：GUI 渲染进程上报固定项，
-  // 内存缓存 + 原子落盘快照，供选择器窗口注入（见 createTestWindow）
-  ipcMain.handle('app:set-pinned-dirs', async (_event, input) => {
-    const dirs = Array.isArray(input)
-      ? input
-          .filter((it) => it && typeof it.path === 'string' && it.path.startsWith('/') && typeof it.name === 'string')
-          .map((it) => ({ name: it.name.slice(0, 255), path: it.path, isDir: it.isDir === true }))
-          .slice(0, 100)
-      : [];
-    pinnedSnapshotCache = dirs;
-    try {
-      const tmp = `${pinnedSnapshotFile()}.tmp`;
-      await fs.promises.writeFile(tmp, JSON.stringify(dirs), 'utf-8');
-      await fs.promises.rename(tmp, pinnedSnapshotFile());
-    } catch {
-      /* 写快照失败：仅影响固定项注入，不阻塞测试 */
-    }
-    // 模拟 main.ts 服务模式的快照实时监听（startSnapshotWatcher）：
-    // GUI 改动即广播到所有窗口（打开中的选择器/保存器实时跟随）
-    for (const w of windows) {
-      if (!w.isDestroyed()) w.webContents.send('picker:pinned-dirs-changed', dirs);
-    }
-  });
-
-  // 与 main.ts 的 app:set-picker-view-prefs 同步：GUI 渲染进程上报
-  // 选择器只读显示偏好（视图模式/分类/排序等，立即同步组），
-  // 内存缓存 + 原子落盘快照
-  ipcMain.handle('app:set-picker-view-prefs', async (_event, input) => {
-    const it = (input ?? {}) || {};
-    const valid =
-      (it.viewMode === 'grid' || it.viewMode === 'list') &&
-      typeof it.iconSize === 'number' &&
-      typeof it.showHiddenFiles === 'boolean' &&
-      typeof it.filledIcons === 'boolean' &&
-      typeof it.marqueeEnabled === 'boolean' &&
-      (it.sortBy === 'name' || it.sortBy === 'size' || it.sortBy === 'date') &&
-      (it.sortOrder === 'asc' || it.sortOrder === 'desc') &&
-      typeof it.groupingEnabled === 'boolean' &&
-      // 与 main.ts sanitizePickerViewPrefs 同步：可选向后兼容旧快照
-      (it.sortControlsCollapsed === undefined || typeof it.sortControlsCollapsed === 'boolean') &&
-      (it.sortControlsAutoCollapse === undefined || typeof it.sortControlsAutoCollapse === 'boolean');
-    pickerViewPrefsCache = valid
-      ? {
-          viewMode: it.viewMode,
-          iconSize: Math.min(128, Math.max(16, Math.round(it.iconSize))),
-          showHiddenFiles: it.showHiddenFiles,
-          filledIcons: it.filledIcons,
-          marqueeEnabled: it.marqueeEnabled,
-          sortBy: it.sortBy,
-          sortOrder: it.sortOrder,
-          groupingEnabled: it.groupingEnabled,
-          sortControlsCollapsed: it.sortControlsCollapsed ?? false,
-          sortControlsAutoCollapse: it.sortControlsAutoCollapse ?? false,
-        }
-      : null;
-    try {
-      const tmp = `${pickerViewPrefsFile()}.tmp`;
-      await fs.promises.writeFile(tmp, JSON.stringify(pickerViewPrefsCache ?? {}), 'utf-8');
-      await fs.promises.rename(tmp, pickerViewPrefsFile());
-    } catch {
-      /* 写快照失败：仅影响偏好注入，不阻塞测试 */
-    }
-    // 模拟 main.ts 服务模式的快照实时监听（startSnapshotWatcher）：
-    // GUI 改动即广播到所有窗口（打开中的选择器/保存器实时跟随）
-    for (const w of windows) {
-      if (!w.isDestroyed()) w.webContents.send('picker:view-prefs-changed', pickerViewPrefsCache);
-    }
-  });
-
-  // 与 main.ts 的 app:set-theme-snapshot 同步：GUI 渲染进程上报主题
-  // （settings.theme + settings.darkMode），内存缓存 + 原子落盘快照，
-  // 供选择器窗口注入（见 createTestWindow），并广播实时跟随
-  ipcMain.handle('app:set-theme-snapshot', async (_event, input) => {
-    themeSnapshotCache = sanitizeThemeSnapshot(input);
-    try {
-      const tmp = `${themeSnapshotFile()}.tmp`;
-      await fs.promises.writeFile(tmp, JSON.stringify(themeSnapshotCache ?? {}), 'utf-8');
-      await fs.promises.rename(tmp, themeSnapshotFile());
-    } catch {
-      /* 写快照失败：仅影响主题注入，不阻塞测试 */
-    }
-    // 模拟 main.ts 服务模式的快照实时监听（startSnapshotWatcher）
-    for (const w of windows) {
-      if (!w.isDestroyed()) w.webContents.send('picker:theme-changed', themeSnapshotCache);
-    }
-  });
-
-  // 与 main.ts 的 app:set-picker-settings 同步：GUI 渲染进程在设置
-  // 按下确定/退出时上报选择器设置（确认时同步组，如搜索分类），
-  // 内存缓存 + 原子落盘快照，供选择器窗口注入，并广播实时跟随
-  ipcMain.handle('app:set-picker-settings', async (_event, input) => {
-    pickerSettingsCache = sanitizePickerSettings(input);
-    try {
-      const tmp = `${pickerSettingsFile()}.tmp`;
-      await fs.promises.writeFile(tmp, JSON.stringify(pickerSettingsCache ?? {}), 'utf-8');
-      await fs.promises.rename(tmp, pickerSettingsFile());
-    } catch {
-      /* 写快照失败：仅影响设置注入，不阻塞测试 */
-    }
-    // 模拟 main.ts 服务模式的快照实时监听（startSnapshotWatcher）
-    for (const w of windows) {
-      if (!w.isDestroyed()) w.webContents.send('picker:settings-changed', pickerSettingsCache);
-    }
   });
 
   // 与 main.ts 的 app:ensure-launcher-entry 同一接线：核心逻辑在
@@ -786,12 +659,12 @@ function resolveStartupPath(argv) {
  * argv 最后一个参数为存在的目录/文件时作为启动路径（与 main.ts 一致）；
  * picker=true 时以 `?mode=picker` 加载选择器界面并登记配置。
  *
- * 快照注入开关（injectPickerSnapshots，默认 true）：真实 main.ts 只在
- * 服务模式（--portal/--filemanager1）注入快照，GUI 模式选择器共享
+ * 配置注入开关（injectPickerConfig，默认 true）：真实 main.ts 只在
+ * 服务模式（--portal/--filemanager1）注入配置，GUI 模式选择器共享
  * session 走 localStorage 回落（见 FilePicker 的 localSearchGroupByDir /
  * localShowFullPathTitle）。harness 无服务模式进程，默认按服务模式语义
- * 注入（e2e 32/33/40/41 覆盖该链路）；测 GUI 模式回落用
- * `h.setPickerSnapshotInjection(false)` 关闭注入（e2e 43）。
+ * 注入（与 main.ts 共用 `config/pickerInjection.js`）；测 GUI 模式回落用
+ * `h.setPickerConfigInjection(false)` 关闭注入（e2e 43/50/51/54）。
  */
 /**
  * 把本测试进程的窗口挪到 niri 的**隐藏工作区**（niri 专用，可选）。
@@ -866,57 +739,15 @@ async function createTestWindow({ argv = [], picker = false, pickerConfig = null
   win.on('unmaximize', emitMaximizeState);
   if (startupPath) startupPathByWindow.set(win, startupPath);
   if (startupSelect) startupSelectByWindow.set(win, startupSelect);
-  if (picker && pickerConfig && injectPickerSnapshots) {
-    // 与 main.ts 服务模式注入同步：选择器窗口补上固定项与显示偏好快照
-    // （userData 隔离下 localStorage 读不到 GUI 固定项/偏好）
-    if (pinnedSnapshotCache === null) {
-      try {
-        const raw = await fs.promises.readFile(pinnedSnapshotFile(), 'utf-8');
-        pinnedSnapshotCache = JSON.parse(raw);
-      } catch {
-        pinnedSnapshotCache = [];
-      }
-    }
-    if (pickerViewPrefsCache === null) {
-      try {
-        const raw = await fs.promises.readFile(pickerViewPrefsFile(), 'utf-8');
-        pickerViewPrefsCache = JSON.parse(raw);
-      } catch {
-        pickerViewPrefsCache = null;
-      }
-    }
-    if (themeSnapshotCache === null) {
-      try {
-        const raw = await fs.promises.readFile(themeSnapshotFile(), 'utf-8');
-        themeSnapshotCache = sanitizeThemeSnapshot(JSON.parse(raw));
-      } catch {
-        themeSnapshotCache = null;
-      }
-    }
-    if (pickerSettingsCache === null) {
-      try {
-        const raw = await fs.promises.readFile(pickerSettingsFile(), 'utf-8');
-        pickerSettingsCache = sanitizePickerSettings(JSON.parse(raw));
-      } catch {
-        pickerSettingsCache = null;
-      }
-    }
-    if (pinnedSnapshotCache.length > 0) {
-      pickerConfig = { ...pickerConfig, pinnedDirs: pinnedSnapshotCache };
-    }
-    if (pickerViewPrefsCache) {
-      pickerConfig = { ...pickerConfig, viewPrefs: pickerViewPrefsCache };
-    }
-    if (themeSnapshotCache) {
-      pickerConfig = { ...pickerConfig, theme: themeSnapshotCache };
-    }
-    if (pickerSettingsCache) {
-      pickerConfig = { ...pickerConfig, settings: pickerSettingsCache };
-    }
+  if (picker && pickerConfig && injectPickerConfig && harnessConfigStore) {
+    // 与 main.ts 服务模式注入同步：从配置派生固定项/显示偏好/主题/设置
+    // （共用编译产物，不做手工副本；userData 隔离下 localStorage 读不到 GUI 偏好）
+    const { derivePickerInjection } = require(path.join(DIST_ELECTRON, 'config/pickerInjection.js'));
+    pickerConfig = { ...pickerConfig, ...derivePickerInjection(harnessConfigStore.snapshot(), harnessConfigStore) };
   }
   if (picker && pickerConfig) {
-    // 与 main.ts createWindow 一致：两种模式都登记配置（pickering:get-config
-    // 的来源），快照注入只是服务模式分支（上面的 injectPickerSnapshots 块）
+    // 与 main.ts createWindow 一致：两种模式都登记配置（picker:get-config
+    // 的来源），配置注入只是服务模式分支（上面的 injectPickerConfig 块）
     pickerConfigByWindow.set(win, pickerConfig);
   }
   // headless mutter：新窗口与 reload 之后不一定能拿到帧（rAF/ResizeObserver
@@ -1692,7 +1523,7 @@ module.exports = {
    */
   unsetConfig: (keys) => unsetConfigImpl(keys),
   createTestWindow,
-  setPickerSnapshotInjection,
+  setPickerConfigInjection,
   setRestrictedConfigSnapshot,
   getWindows,
   sleep,

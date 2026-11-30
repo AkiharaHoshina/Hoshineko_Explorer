@@ -2,7 +2,7 @@
  * e2e 54：右上角排序/分组控件组折叠（A1：收起把手 + 「更多」溢出菜单）。
  * - 主窗口：收起把手 → 仅「更多」按钮；溢出菜单执行分组/排序/视图切换，
  *   「展开控件」项恢复五按钮；折叠状态持久化（重载保持）；
- * - 同步：折叠状态随 viewPrefs 快照注入 + 广播（主窗口为权威）——
+ * - 同步：折叠状态随 viewPrefs 配置注入 + 广播（主窗口为权威）——
  *   打开的选择器/保存器继承折叠，主窗口变化实时跟随，选择器内切换
  *   为会话覆盖（下一次主窗口变化清除）；
  * - GUI 模式回落（关闭注入）：选择器内切换写共享 localStorage，
@@ -276,7 +276,7 @@ async function waitClosed(picker) {
     await waitClosed(picker);
 
     // ── GUI 模式回落（无注入）：共享 localStorage 双向同步 ──
-    h.setPickerSnapshotInjection(false);
+    h.setPickerConfigInjection(false);
     await clickZoneIcon(win, 'chevron_right');
     await h.waitFor(win, `${zoneBtnCountExpr} === 1`);
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);

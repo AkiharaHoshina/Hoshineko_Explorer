@@ -1,6 +1,5 @@
 import type { IFile, AllDevice, GvfsVolume } from './files';
 import type { PickerConfig, PinnedDirEntry, PickerViewPrefs, PickerThemeSnapshot, PickerSettings } from './picker';
-import type { ThemeConfig } from './theme';
 
 export interface IDrive {
     name: string;
@@ -449,22 +448,6 @@ export interface IElectronAPI {
     getPickerConfig: () => Promise<PickerConfig | null>;
     /** 选择器窗口回传选中结果（null = 取消），主进程随后关闭该窗口 */
     resolvePicker: (paths: string[] | null) => Promise<void>;
-    /** 上报侧边栏固定项（主进程落盘快照，供服务模式选择器窗口显示固定目录） */
-    setPinnedDirs: (pinnedDirs: PinnedDirEntry[]) => Promise<void>;
-    /** 上报选择器显示偏好（主进程落盘快照，供服务模式选择器窗口跟随视图模式等只读设置） */
-    setPickerViewPrefs: (prefs: PickerViewPrefs) => Promise<void>;
-    /**
-     * 上报主题快照（settings.theme 颜色配置 + settings.darkMode 明暗）：
-     * 主进程原子落盘到 GUI userData，供服务模式常驻进程的选择器/
-     * 保存器窗口注入（userData 隔离读不到 GUI 的 localStorage）。
-     */
-    setThemeSnapshot: (config: ThemeConfig | null, darkMode: boolean | null) => Promise<void>;
-    /**
-     * 上报选择器设置快照（确认时同步组，如搜索分类）：主窗口设置按下
-     * 确定/退出时调用，原子落盘到 GUI userData，供服务模式常驻进程的
-     * 选择器/保存器窗口注入（见 docs/选择器同步规则.md）。
-     */
-    setPickerSettings: (settings: PickerSettings) => Promise<void>;
     readFile: (path: string) => Promise<string | null>;
     /**
      * 读取文本预览内容（预览面板用）。大小上限 512 KiB：

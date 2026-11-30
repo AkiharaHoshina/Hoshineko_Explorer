@@ -75,7 +75,7 @@ async function waitClosed(picker) {
       '主窗口切换按钮点击后应渲染网格模式',
     );
 
-    // 选择器注入继承：打开即用主窗口当前网格模式（快照注入）
+    // 选择器注入继承：打开即用主窗口当前网格模式（配置注入）
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
     const picker = await waitPicker(win);
     h.assert.ok(picker, '应创建选择器窗口');
@@ -121,7 +121,7 @@ async function waitClosed(picker) {
 
     // GUI 模式回落（无注入）：选择器内切换写共享 localStorage，
     // 主窗口经 storage 事件实时跟随（双向同步）
-    h.setPickerSnapshotInjection(false);
+    h.setPickerConfigInjection(false);
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
     const picker2 = await waitPicker(win);
     h.assert.ok(picker2, '应创建第二个选择器窗口');

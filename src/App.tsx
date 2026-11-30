@@ -427,7 +427,7 @@ function AppContent() {
   /**
    * 侧边栏固定目录拖拽排序：把 from 位置的条目移动到 to 位置
    * （固定区条目 HTML5 DnD，仅排序，不经过文件拖拽系统；
-   * 顺序变更自动经 setPinnedDirs 持久化 + 上报主进程快照）。
+   * 顺序变更自动经 setPinnedDirs 写配置，服务模式选择器经广播跟随）。
    */
   const reorderPinnedDir = useCallback(
     (from: number, to: number) => {
@@ -584,18 +584,6 @@ function AppContent() {
     handleRename,
     openRenameDialog,
   } = useRenameDialog(refreshActiveTab, syncPinnedDirsAfterRename, renameProjection);
-
-  /**
-   * 固定项上报主进程（含首次挂载）：主进程原子落盘快照到 GUI 的
-   * userData 目录，服务模式（--portal / --filemanager1）常驻进程的
-   * 选择器/保存器窗口经快照读取固定目录——其 userData 与 GUI 隔离，
-   * 读不到本窗口的 localStorage（详见 main.ts 的隔离注释）。
-   */
-  useEffect(() => {
-    void window.electron.setPinnedDirs(pinnedDirs).catch(() => {
-      /* 主进程无此 handler（旧版/测试环境）时静默忽略 */
-    });
-  }, [pinnedDirs]);
 
   /**
    * 仪表盘固定项状态。上提到 App 而非留在 Dashboard 内：
@@ -840,7 +828,7 @@ function AppContent() {
   );
   /** 右上角排序/分组控件组折叠（仅「更多」按钮 + 溢出菜单）：
    *  settings.sortControlsCollapsed 持久化，与选择器/保存器同步
-   *  （立即同步组，随 viewPrefs 快照注入继承） */
+   *  （立即同步组，随 viewPrefs 注入继承） */
   const [sortControlsCollapsed, setSortControlsCollapsed] = useLocalStorage<boolean>(
     "settings.sortControlsCollapsed",
     false,
@@ -850,7 +838,7 @@ function AppContent() {
    * 手动切换入口（收起把手 /「展开控件」项），窗口过窄自动折叠、
    * 宽度正常自动展开（判定与展开态自动换行同条件，见
    * useAutoSortCollapse）——settings.sortControlsAutoCollapsed 持久化，
-   * 与选择器/保存器同步（立即同步组，随 viewPrefs 快照注入继承）。
+   * 与选择器/保存器同步（立即同步组，随 viewPrefs 注入继承）。
    */
   const [sortControlsAutoCollapse, setSortControlsAutoCollapse] = useLocalStorage<boolean>(
     "settings.sortControlsAutoCollapse",
@@ -1024,30 +1012,6 @@ function AppContent() {
   );
 
   /**
-   * 选择器显示偏好上报主进程（含首次挂载）：与固定项同一快照机制，
-   * 服务模式常驻进程的选择器/保存器窗口从快照注入视图模式（网格/
-   * 列表）、图标大小、分类、排序等偏好——其 userData 隔离读不到
-   * 本窗口的 localStorage。立即同步组：任何变化即刻上报并经快照
-   * 监听广播到打开中的选择器/保存器（同步规则见 docs/选择器同步规则.md）。
-   */
-  useEffect(() => {
-    void window.electron.setPickerViewPrefs({
-      viewMode,
-      iconSize,
-      showHiddenFiles,
-      filledIcons,
-      marqueeEnabled,
-      sortBy,
-      sortOrder,
-      groupingEnabled,
-      sortControlsCollapsed,
-      sortControlsAutoCollapse,
-    }).catch(() => {
-      /* 主进程无此 handler（旧版/测试环境）时静默忽略 */
-    });
-  }, [viewMode, iconSize, showHiddenFiles, filledIcons, marqueeEnabled, sortBy, sortOrder, groupingEnabled, sortControlsCollapsed, sortControlsAutoCollapse]);
-
-  /**
    * 界面缩放（整页缩放，百分比）。持久化于 settings.uiScale，
    * 变更时经 IPC 应用本窗口 zoom factor，跨窗口 storage 同步。
    */
@@ -1159,22 +1123,6 @@ function AppContent() {
     "settings.showFullPathTitle",
     false,
   );
-
-  /**
-   * 选择器设置快照上报（review 26 改为**每次变更即上报**）：设置页
-   * 立即生效语义下不再有「确定时」——搜索分类、标题栏完整路径、语言
-   * 任何变更即时同步到服务模式选择器/保存器（原子写开销小，频率上升
-   * 可接受）；初始挂载也上报一次（种子值）。
-   */
-  useEffect(() => {
-    void window.electron.setPickerSettings({
-      searchGroupByDir,
-      showFullPathTitle,
-      locale,
-    }).catch(() => {
-      /* 主进程无此 handler（旧版/测试环境）时静默忽略 */
-    });
-  }, [searchGroupByDir, showFullPathTitle, locale]);
 
   /** 默认文件管理器：是否为 inode/directory 的默认处理程序（xdg-mime） */
   const [isDefaultFileManager, setIsDefaultFileManager] = useState(false);
@@ -1780,17 +1728,6 @@ function AppContent() {
   }, [themeConfig, setThemeConfig]);
 
   /**
-   * 主题快照上报（服务模式选择器/保存器注入）：settings.theme 与
-   * settings.darkMode 变化时经 app:set-theme-snapshot 原子落盘到
-   * GUI userData，服务模式常驻进程（userData 隔离读不到 GUI 的
-   * localStorage）创建选择器/保存器窗口时从快照注入颜色主题与明暗
-   * ——否则确认主题后选择器/保存器仍显示默认主题。
-   */
-  useEffect(() => {
-    void window.electron?.setThemeSnapshot(themeConfig, darkMode);
-  }, [themeConfig, darkMode]);
-
-  /**
    * 窗口默认启动页：仅当无显式启动路径（argv 目录/文件、FileManager1
    * ShowItems 定位提示）时经此落点。仪表盘入口被关闭（settings.showDashboard
    * =false）时落到自定义新标签页目录（settings.newTabPath，与 Ctrl+T 同
@@ -1808,8 +1745,8 @@ function AppContent() {
    * 主题颜色与明暗跟随系统、标题栏跟随系统、完整路径关、滚动文本
    * 关、搜索分类开、home 存储占用关、文件预览关、计算目录大小开、
    * 自动创建桌面图标与应用程序菜单条目开。
-   * 各 setter 写 localStorage 触发跨窗口 storage 同步，快照上报
-   * effect 随状态变化自动落盘（选择器/保存器同步跟随）。
+   * 各 setter 写配置（config:set），主进程广播 config:changed，
+   * 服务模式选择器另经配置监听广播跟随。
    */
   /**
    * 恢复默认设置（v0 步 5 起由主进程执行）：
@@ -1871,8 +1808,8 @@ function AppContent() {
       }
       // Ctrl+滚轮：文件区图标大小缩放（与设置滑条同范围/步进 16–128±8）。
       // 主窗口是权威来源：写 settings.iconSize → GUI 模式选择器经共享
-      // session 的 storage 事件实时跟随；服务模式经 viewPrefs 快照广播
-      // 到达打开中的选择器/保存器（立即同步组）。对话框打开时不缩放
+      // session 的 storage 事件实时跟随；服务模式经配置监听广播的
+      // picker:view-prefs-changed 到达打开中的选择器/保存器（立即同步组）。对话框打开时不缩放
       //（此时 target 必在对话框内，不可能命中文件区容器）。
       if (
         e.ctrlKey &&

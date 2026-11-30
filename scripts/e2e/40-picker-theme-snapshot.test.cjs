@@ -1,16 +1,15 @@
 /**
- * e2e 40：选择器/保存器主题快照注入与实时继承（theme-snapshot 链路）。
- * - GUI 渲染进程经 `app:set-theme-snapshot` 上报 settings.theme +
- *   settings.darkMode → 主进程落盘快照；
+ * e2e 40：选择器/保存器主题注入与实时继承（v0 步 6d：配置链路）。
+ * - GUI 把 settings.theme + settings.darkMode 写进配置（`h.setConfig`），
+ *   主进程从 config 派生；
  * - 选择器窗口（picker:open）读取配置时拿到主进程注入的 theme
  *   （userData 隔离下 localStorage 读不到 GUI 的主题，选择器/保存器
  *   会永远显示默认主题），注入后 #app-theme 含所选预设的整套变量；
- * - **实时继承**：选择器打开中，GUI 改动经广播（picker:theme-changed）
- *   不重开窗口即切换——明暗通道（同种子翻明暗 primary 变化）与
- *   颜色通道（换种子 primary 再变化）分别断言；
- * - 非法快照整体丢弃：下一个选择器创建时不注入 theme。
- * 注意：断言用「setThemeSnapshot 注入」而非 localStorage——harness
- * 所有窗口共享同一 session，直接写 localStorage 会掩盖注入链路。
+ * - **实时继承**：选择器打开中，配置变化经广播（picker:theme-changed）
+ *   不重开窗口即切换（换种子 primary 再变化）；
+ * - 非法主题由配置 schema 拒绝（见 120 TC-33），不存在「不注入的坏快照」。
+ * 注意：断言用「配置注入」而非 localStorage——harness 所有窗口共享同一
+ * session，直接写 localStorage 会掩盖注入链路。
  */
 const h = require('./harness.cjs');
 
@@ -24,11 +23,11 @@ const h = require('./harness.cjs');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
-    // 模拟 GUI 确认主题（App.tsx 真实运行时经同一通道上报）
-    await h.js(win, `window.electron.setThemeSnapshot(
-      { kind: 'preset', seed: '#FF0000', presetId: 'red', scheme: 'scheme-tonal-spot', contrast: 0 },
-      true,
-    )`);
+    // 模拟 GUI 选择主题（真实运行时经 useLocalStorage → config:set 写入）
+    h.setConfig({
+      'settings.theme': { kind: 'preset', seed: '#FF0000', presetId: 'red', scheme: 'scheme-tonal-spot', contrast: 0 },
+      'settings.darkMode': true,
+    });
 
     // 内置选择器（picker:open）：配置应注入 theme 快照
     await h.js(win, `window.electron.openPicker({ mode: 'items' }); true`);
@@ -59,10 +58,10 @@ const h = require('./harness.cjs');
     // 实时继承（颜色通道）：换种子 → 打开中的选择器不重开窗口即切换
     // （明暗通道不在此断言——harness 里主窗口 App 的跟随系统检测会与
     // 选择器竞争 themeSource，服务模式下无 GUI 窗口不存在该竞争）
-    await h.js(win, `window.electron.setThemeSnapshot(
-      { kind: 'preset', seed: '#00FF00', presetId: 'green', scheme: 'scheme-tonal-spot', contrast: 0 },
-      false,
-    )`);
+    h.setConfig({
+      'settings.theme': { kind: 'preset', seed: '#00FF00', presetId: 'green', scheme: 'scheme-tonal-spot', contrast: 0 },
+      'settings.darkMode': false,
+    });
     {
       const start = Date.now();
       let changed = false;
@@ -74,22 +73,6 @@ const h = require('./harness.cjs');
       h.assert.ok(changed, '颜色广播应让打开中的选择器切换 primary（换种子）');
     }
 
-    // 非法快照整体丢弃：下一个选择器创建时不注入 theme
-    await h.js(win, `window.electron.setThemeSnapshot({ kind: 'bogus', seed: '#123456' }, null)`);
-    await h.js(win, `window.electron.openPicker({ mode: 'items' }); true`);
-    let picker2 = null;
-    {
-      const start = Date.now();
-      while (Date.now() - start < 10000) {
-        const wins = h.getWindows().filter((w) => w !== win && w !== picker);
-        if (wins.length > 0) { picker2 = wins[0]; break; }
-        await h.sleep(100);
-      }
-    }
-    h.assert.ok(picker2, '应创建第二个选择器窗口');
-    await h.waitFor(picker2, `!!document.querySelector('.picker-topbar')`);
-    const cfg2 = await h.js(picker2, `window.electron.getPickerConfig()`);
-    h.assert.ok(!cfg2.value.theme, '非法快照应整体丢弃，第二个选择器不注入 theme');
   });
 
   h.finish();
