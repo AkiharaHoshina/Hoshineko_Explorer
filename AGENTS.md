@@ -152,6 +152,8 @@ No unit-test framework — e2e tests live in `scripts/e2e/` (Electron main-proce
 - **设置分类导航合并（v3.0.1007+）**：`dashboard` → `navigation`，对象面板与内建终端两个分类并入；旧路径经 `LEGACY_CAT_ALIASES` 自动归一；新增/改名设置项必须同步 `settingsSearchIndex`（卡片计数由索引派生）。
   → 见 `docs/实现约定与历史坑点.md` §设置分类：导航合并。
 - **选择器/保存器同步规则（服务模式）**：主窗口的个性化设置写配置（`config.json` / `state.json`）→ 常驻进程配置监听重载 → `derivePickerInjection` 派生注入 + 广播 `picker:*-changed`（v0 步 6d 起 4 份快照已删除）；harness 注入/广播直接调用编译产物 `config/pickerInjection.js`，**不再有手工副本**。
+- **选择器显示偏好会话覆盖（v4.0.1001）**：服务模式下 `viewPrefs` 注入优先，任何「本地可调」的显示项都必须同时有会话覆盖并在广播到达时清除——已覆盖 viewMode / iconSize / sortControlsCollapsed / 排序字段 / 排序方向 / 分组。只写本地配置会让按钮点击「无反应」（排序/分组曾如此）；e2e 33 覆盖。
+- **文件区挂载点角标（v4.0.1002）**：`FileList/Row.tsx` 的 `hard_drive` 角标跟随 `filledIcons`；偏移/字号按 iconSize 等比缩放（非负，避免 grid item 的 `overflow:hidden` 裁切），CSS 用 `-webkit-text-stroke` + `paint-order: stroke fill` 在实心父图标上勾边；e2e 128。
   → 立即组/变更组字段清单、GUI 回落、sanitize 规则、测试覆盖见 `docs/选择器同步规则.md`。
 - **配置与主题的存储现状**：偏好**全部在渲染层 localStorage**（43 键：39 设置 + 4 数据），主进程不读、只在退出前 `flushStorageData()`；主题解析也在渲染层，注入 `<style id="app-theme">`（`:root` + `@media (prefers-color-scheme)`），明暗是**全局** `nativeTheme.themeSource`。
   → 键清单/默认值/同步读取点（`main.tsx` 首帧缩放、i18n 语言等）/迁移红线/插件影响见 `docs/配置与主题存储现状.md`。

@@ -226,11 +226,15 @@ function FileIconDisplay({
             <Icon
               name="hard_drive"
               className="mountpoint-badge"
+              filled={filledIcons}
               style={{
                 position: "absolute",
-                bottom: "-1px",
-                right: "-2px",
-                fontSize: `${Math.max(10, iconSize * 0.45)}px`,
+                // 边缘适配：偏移/字号按图标尺寸等比缩放，角标始终收在
+                // 图标盒内（固定负偏移在大图标下会被 grid item 的
+                // overflow:hidden 裁掉）
+                bottom: `${Math.round(iconSize * 0.02)}px`,
+                right: `${Math.round(iconSize * 0.06)}px`,
+                fontSize: `${Math.max(10, Math.round(iconSize * 0.45))}px`,
                 color: "var(--md-sys-color-primary)",
               }}
             />

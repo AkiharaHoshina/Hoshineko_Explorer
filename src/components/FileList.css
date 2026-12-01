@@ -183,6 +183,10 @@
 }
 
 .mountpoint-badge {
+    /* 与父图标重叠处的边缘适配：先铺一圈 surface 色描边再填色，
+       实心父图标下仍能分辨轮廓（drop-shadow 仅作为外围柔和过渡） */
+    -webkit-text-stroke: 1.5px var(--md-sys-color-surface);
+    paint-order: stroke fill;
     filter: drop-shadow(1px 1px 0 var(--md-sys-color-surface));
 }
 

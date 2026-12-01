@@ -19,7 +19,7 @@ const path = require('path');
 
   await h.run('33 选择器/保存器显示偏好注入（视图模式）', async () => {
     const dir = h.tempDir();
-    h.makeFileTree(dir, { 'a.txt': 'x', 'b.txt': 'y', 'c.txt': 'z' });
+    h.makeFileTree(dir, { 'a.txt': 'x', 'b.txt': 'yy', 'c.txt': 'zzz' });
 
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
@@ -158,6 +158,22 @@ const path = require('path');
       true,
       '保存器文件区应以列表模式渲染',
     );
+
+    // 排序会话覆盖：注入 viewPrefs 时点击「按大小排序」必须立即重排
+    // （此前只写本地存储，显示仍被注入值覆盖 → 点击无反应）
+    const sortClicked = await h.js(savePicker, `(() => {
+      const btn = [...document.querySelectorAll('button, md-icon-button')]
+        .find((b) => /按大小|Sort by size|大小/.test(b.getAttribute('title') ?? ''));
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`, true);
+    h.assert.ok(sortClicked.value, '保存器应有点击可用的「按大小排序」按钮');
+    await h.sleep(1000);
+    const sortOrder = (await h.js(savePicker, `[...document.querySelectorAll('.file-list-item')].map((e) => e.dataset.path)`)).value;
+    const idx = (n) => sortOrder.indexOf(`${dir}/${n}`);
+    h.assert.ok(idx('c.txt') >= 0 && idx('c.txt') < idx('b.txt') && idx('b.txt') < idx('a.txt'),
+      `按大小降序时文件应为 c → b → a（目录可排在最前；实际 ${JSON.stringify(sortOrder)}）`);
     await h.js(savePicker, `window.electron.resolvePicker(null); true`);
     const saveResult = await savePromise;
     h.assert.strictEqual(saveResult[0], 1, '取消响应码应为 1');
