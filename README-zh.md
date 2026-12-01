@@ -1,7 +1,6 @@
 [English](README.md)
-<p align="center">
-  <img src="HoshinekoAkihara.png" alt="Hoshineko" width="28%">
-</p>
+  <img width="1026" height="250" alt="AnynekoHoshineko_ba-style@logo bluearchive cc(1)" src="https://github.com/user-attachments/assets/fc894344-ac00-49bc-9327-2bd2a92d172b" />
+
 
 # Hoshineko Explorer
 
