@@ -228,6 +228,9 @@ async function waitClosed(picker) {
     // ── 选择器继承 + 实时跟随（注入语义） ──
     await clickZoneIcon(win, 'chevron_right');
     await h.waitFor(win, `${zoneBtnCountExpr} === 1`);
+    // 折叠态写配置有 200ms 合并窗口：打开选择器前必须等配置落定，
+    // 否则选择器注入读到的是旧值（无头/快速环境稳定复现）
+    await h.waitForConfig('settings.sortControlsCollapsed', true);
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
     const picker = await waitPicker(win);
     h.assert.ok(picker, '应创建选择器窗口');
