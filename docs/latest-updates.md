@@ -1,5 +1,11 @@
 # 更新日志
 
+## v5.1.1002 — 关于页横幅更新
+
+- 版本号升至 `5.1.1002`；AppImage 产物名变为
+  `HoshinekoFM-5.1.1002.AppImage` / `HoshinekoFM-5.1.1002-size.AppImage`。
+- 更新关于页横幅 `assets/banner.png`。
+
 ## v5.1.1001 — 配置 checksum 修复（最近访问重启丢失）
 
 - 版本号升至 `5.1.1001`；AppImage 产物名变为
