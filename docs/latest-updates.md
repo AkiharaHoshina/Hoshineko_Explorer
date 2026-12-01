@@ -1,5 +1,37 @@
 # 更新日志
 
+## v5.1.1002 — 关于页横幅更新
+
+- 版本号升至 `5.1.1002`；AppImage 产物名变为
+  `HoshinekoFM-5.1.1002.AppImage` / `HoshinekoFM-5.1.1002-size.AppImage`。
+- 更新关于页横幅 `assets/banner.png`。
+
+## v5.1.1001 — 配置 checksum 修复（最近访问重启丢失）
+
+- 版本号升至 `5.1.1001`；AppImage 产物名变为
+  `HoshinekoFM-5.1.1001.AppImage` / `HoshinekoFM-5.1.1001-size.AppImage`。
+- **修复配置写入后重启丢失（典型为最近访问）**：checksum 直接对内存值计算，
+  `Date` 被当成 `{}`，落盘却变成 ISO 字符串 → 下次启动 checksum 不匹配，
+  `state.json` 被隔离并从旧备份回退。
+- 现改为先做 JSON 往返再计算 checksum，信封写 `checksumVersion: 2`；
+  加载兼容无该字段的旧文件（`mtime` 按旧算法还原），现有配置不会被判损坏。
+- e2e 120 新增 TC-34/35；config-store 35/35 通过。
+
+## v5.1.1000 — 关于页横幅
+
+- 版本号升至 `5.1.1000`；AppImage 产物名变为
+  `HoshinekoFM-5.1.1000.AppImage` / `HoshinekoFM-5.1.1000-size.AppImage`。
+- 设置 → 关于：在页面标题与测试阶段之间新增 `assets/banner.png` 横幅（整宽、自适应、圆角）。
+
+## v5.0.1003 — 插件体系 v1
+
+- 版本号升至 `5.0.1003`；AppImage 产物名变为
+  `HoshinekoFM-5.0.1003.AppImage` / `HoshinekoFM-5.0.1003-size.AppImage`。
+- **插件 v1**：目录扫描 + manifest 校验、启用状态、JS 后端（`ELECTRON_RUN_AS_NODE` + UDS + JSON-RPC + token 握手 + 心跳 + 崩溃退避）、插件 UI 在 Shadow DOM 动态挂载。
+- 贡献点：侧边栏入口、`plugin://<id>/<view>` 视图（标签页/地址栏/面包屑/键盘分区）、命令、插件设置；新增 `settings://plugins` 管理页（启停/视图/命令/设置/目录安装/卸载）。
+- 配置：新增动态键 `plugins.<id>.<setting>`，插件只能读写自己的命名空间；恢复默认不受影响。
+- e2e 129（新增）；全量无头 e2e 342 个检查点通过。
+
 ## v5.0.1002 — 贡献者顺序调整
 
 - 版本号升至 `5.0.1002`；AppImage 产物名变为

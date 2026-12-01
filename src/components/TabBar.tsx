@@ -11,6 +11,7 @@ import { parseSearchPath } from '../utils/searchPath';
 import { parseObjectsPath } from '../utils/objectsPath';
 import { parseObjectSearchPath } from '../utils/objectSearchPath';
 import { isSettingsPath, settingsPathTitle } from '../utils/settingsPath';
+import { isPluginPath, parsePluginPath } from '../utils/pluginPath';
 import { parseSettingsSearchPath } from '../utils/settingsSearchPath';
 import type { IFile } from '../types/files';
 import './TabBar.css';
@@ -53,7 +54,8 @@ const isFileDroppableTab = (tab: Tab): boolean => isDroppableTab(tab)
   && !tab.path.startsWith('search://')
   && !tab.path.startsWith('objectsearch://')
   && !tab.path.startsWith('settingssearch://')
-  && !isSettingsPath(tab.path);
+  && !isSettingsPath(tab.path)
+  && !isPluginPath(tab.path);
 
 const getTabTitle = (title: string): string => {
   const normalizeTitle = title.toLowerCase();
@@ -104,6 +106,11 @@ const getTabTitle = (title: string): string => {
     // 二级页 = 「设置 · 子页名」（标题与窗口标题同源 settingsPathTitle；
     // 设置页不接收文件拖放——isFileDroppableTab 已排除）
     if (isSettingsPath(title)) return settingsPathTitle(title);
+    // 插件视图：显示「插件 · view」；插件 id 不暴露在标签上
+    if (isPluginPath(title)) {
+      const parsed = parsePluginPath(title);
+      if (parsed) return `${t('settings.cat_plugins')} · ${parsed.viewId}`;
+    }
     // 设置搜索虚拟路径：显示「设置搜索 · 关键词」；空词无悬空圆点
     // （review 13 #1.1）
     if (normalizeTitle.startsWith('settingssearch://')) {

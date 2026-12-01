@@ -1,5 +1,5 @@
 /**
- * e2e 129：选择器的「初始目录加载」不得覆盖用户导航（迟到覆盖回归）。
+ * e2e 130：选择器的「初始目录加载」不得覆盖用户导航（迟到覆盖回归）。
  *
  * 背景（真实缺陷，用户环境报 e2e 32 偶发失败）：
  * 选择器打开时会异步发起一次默认目录加载（`getPickerConfig` → `getHomePath`
@@ -24,7 +24,7 @@ const SLOW_ENTRIES = 40000;
 (async () => {
   await h.setupApp();
 
-  await h.run('129 选择器初始目录加载不得覆盖用户导航（慢目录）', async () => {
+  await h.run('130 选择器初始目录加载不得覆盖用户导航（慢目录）', async () => {
     const dir = h.tempDir();
     const pinDir = path.join(dir, 'PinTarget');
     h.makeFileTree(dir, { 'PinTarget/x.txt': 'x', 'PinTarget/y.txt': 'y' });

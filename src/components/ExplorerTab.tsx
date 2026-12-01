@@ -87,6 +87,9 @@ import { isSettingsSearchPath, parseSettingsSearchPath, buildSettingsSearchPath,
 import { isSearchSchemaPath } from '../utils/searchSchema';
 import { parseSearchLimitStr } from '../utils/searchLimit';
 import { SettingsPage } from './settings/SettingsPage';
+import { PluginView } from './PluginView';
+import { isPluginPath, parsePluginPath } from '../utils/pluginPath';
+import type { PluginInfo } from '../types/plugin';
 import { SearchFilterBar } from './SearchFilterBar';
 import { SearchPendingOverlay } from './SearchPendingOverlay';
 import type { ObjectSearchViewInfo } from './ObjectPanel';
@@ -240,6 +243,8 @@ interface ExplorerTabProps {
     onSettingsSearchHistoryClear: () => void;
     /** 最近搜索 UI 展示条数（0 = 不显示；设置 → 外观） */
     searchRecentCount: number;
+    /** 插件列表（路由 `plugin://` 用） */
+    plugins: PluginInfo[];
     /** 网络接口 up/down（Object Panel 网络类，App useProcessActions；down L2 确认） */
     onNetworkToggle?: (iface: string, up: boolean) => void;
     marqueeEnabled: boolean;
@@ -289,7 +294,7 @@ interface ExplorerTabProps {
     terminalOpen?: boolean;
 }
 
-export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onContextMenu, onBgMenuItems, onOpenWithFile, onPropertiesFile, onOpenTerminalAt, onRevealFile, onCreateDialog, onConflictDialog, onConfirmDialog, onDragAction, dragFileAction, backButtons, backHistoryLimit, showHiddenFiles, iconSize, viewMode, filledIcons, sortBy, sortOrder, groupingEnabled, searchGroupByDir, searchLimit, searchTimeout, onSortByChange, onSortOrderChange, onGroupingToggle, onViewModeChange, sortControlsCollapsed, sortControlsAutoCollapse, onSortControlsCollapsedChange, sparklineWindowSeconds, refreshSignal, scrollToFileName, onScrollToComplete, onMountDevice, onUnmountDevice, onEjectDevice, onTerminateProcess, onNiceProcess, onUnlockPrivileged, onPinObject, onPinSettings, onSearchContextMenu, onBatchTerminate, onBatchNice, objectClassOrder, onObjectClassOrderChange, alertTempC, alertDiskPct, objectSearchHistory, onObjectSearchRecord, onObjectSearchHistoryClear, fileSearchHistory, onFileSearchRecord, onFileSearchHistoryClear, settingsSearchHistory, onSettingsSearchRecord, onSettingsSearchHistoryClear, searchRecentCount, onNetworkToggle, marqueeEnabled, pendingDrop, onPendingDropHandled, dashboardPinned, onDashboardPinItem, onDashboardRemovePin, onDashboardReorderPin, onDashboardPinObject, onMovePinAcross, showHomeStorageUsage, filePreviewEnabled, previewWidth, onPreviewWidthChange, pendingPropertiesPath, onPropertiesComplete, terminalOpen = false }: ExplorerTabProps) {
+export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onContextMenu, onBgMenuItems, onOpenWithFile, onPropertiesFile, onOpenTerminalAt, onRevealFile, onCreateDialog, onConflictDialog, onConfirmDialog, onDragAction, dragFileAction, backButtons, backHistoryLimit, showHiddenFiles, iconSize, viewMode, filledIcons, sortBy, sortOrder, groupingEnabled, searchGroupByDir, searchLimit, searchTimeout, onSortByChange, onSortOrderChange, onGroupingToggle, onViewModeChange, sortControlsCollapsed, sortControlsAutoCollapse, onSortControlsCollapsedChange, sparklineWindowSeconds, refreshSignal, scrollToFileName, onScrollToComplete, onMountDevice, onUnmountDevice, onEjectDevice, onTerminateProcess, onNiceProcess, onUnlockPrivileged, onPinObject, onPinSettings, onSearchContextMenu, onBatchTerminate, onBatchNice, objectClassOrder, onObjectClassOrderChange, alertTempC, alertDiskPct, objectSearchHistory, onObjectSearchRecord, onObjectSearchHistoryClear, fileSearchHistory, onFileSearchRecord, onFileSearchHistoryClear, settingsSearchHistory, onSettingsSearchRecord, onSettingsSearchHistoryClear, searchRecentCount, plugins, onNetworkToggle, marqueeEnabled, pendingDrop, onPendingDropHandled, dashboardPinned, onDashboardPinItem, onDashboardRemovePin, onDashboardReorderPin, onDashboardPinObject, onMovePinAcross, showHomeStorageUsage, filePreviewEnabled, previewWidth, onPreviewWidthChange, pendingPropertiesPath, onPropertiesComplete, terminalOpen = false }: ExplorerTabProps) {
   const [currentPath, setCurrentPath] = useState(initialPath);
   /**
    * 本标签页的浏览历史（v3.0.1040）：仅内存，关闭标签页即销毁（不持久化）。
@@ -820,6 +825,19 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
       return;
     }
 
+    // plugin:// 虚拟路径（插件视图）：与 objects:// 同语义，内容由
+    // PluginView 渲染；非法形态报错。
+    if (isPluginPath(path)) {
+      if (!parsePluginPath(path)) {
+        showToast(t('error.cannot_open_dir', path), 'error');
+        return;
+      }
+      loadingPathRef.current = path;
+      setCurrentPath(path);
+      onPathChange(tabId, path);
+      return;
+    }
+
     // settingssearch:// 虚拟路径（设置搜索的地址栏形态）：解析后登记
     // 标签页身份，内容由 SettingsPage 搜索视图渲染；非法形态报错。
     // 刷新/标签页重激活/地址栏手输同语法均可恢复搜索（对象搜索同款）。
@@ -1042,7 +1060,8 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
       isObjectsPath(currentPath) ||
       isObjectSearchPath(currentPath) ||
       isSettingsPath(currentPath) ||
-      isSettingsSearchPath(currentPath)
+      isSettingsSearchPath(currentPath) ||
+      isPluginPath(currentPath)
     ) return;
     let cancelled = false;
 
@@ -1118,7 +1137,8 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
       isObjectsPath(currentPath) ||
       isObjectSearchPath(currentPath) ||
       isSettingsPath(currentPath) ||
-      isSettingsSearchPath(currentPath)
+      isSettingsSearchPath(currentPath) ||
+      isPluginPath(currentPath)
     ) return;
     // Reset on path change so stale mount map from previous dir
     // doesn't trigger a spurious loadPath on the first poll
@@ -1264,6 +1284,8 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
       if (parent) loadPath(parent, true);
       return;
     }
+    // 插件视图无上级：停在当前页
+    if (isPluginPath(currentPath)) return;
     // 设置搜索：上级 = 回基准设置页（根/分类页，退出搜索——类搜索
     // 注册返回键、根搜索无返回键，与对象搜索同款）
     if (isSettingsSearchPath(currentPath)) {
@@ -1575,7 +1597,7 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
    * 全局 handler 负责）。仅活动标签页且非仪表盘时注册（仪表盘无文件区）。
    */
   useEffect(() => {
-    if (!isActive || currentPath === 'app://dashboard' || isObjectsPath(currentPath) || isObjectSearchPath(currentPath) || isSettingsPath(currentPath) || isSettingsSearchPath(currentPath)) return;
+    if (!isActive || currentPath === 'app://dashboard' || isObjectsPath(currentPath) || isObjectSearchPath(currentPath) || isSettingsPath(currentPath) || isSettingsSearchPath(currentPath) || isPluginPath(currentPath)) return;
     return registerKeyboardZone({
       id: 'files',
       focus: () => {
@@ -1854,7 +1876,7 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
    * 会把 trash://… 映射回真实路径做 stat/大小计算）。
    */
   const previewState = useMemo<{ kind: 'hidden' } | { kind: 'directory'; path: string; trashOriginalPath?: string } | { kind: 'multiple' } | { kind: 'file'; file: IFile }>(() => {
-    if (!filePreviewEnabled || currentPath === 'app://dashboard' || isObjectsPath(currentPath) || isObjectSearchPath(currentPath) || isSettingsPath(currentPath) || isSettingsSearchPath(currentPath)) return { kind: 'hidden' };
+    if (!filePreviewEnabled || currentPath === 'app://dashboard' || isObjectsPath(currentPath) || isObjectSearchPath(currentPath) || isSettingsPath(currentPath) || isSettingsSearchPath(currentPath) || isPluginPath(currentPath)) return { kind: 'hidden' };
     const virtualDir = (p: string): string =>
       (trashRoot && p.startsWith(trashRoot) ? realToTrashVirtual(p, trashRoot) : p);
     // 搜索态无选中：不显示预览（决策 D7——currentPath 为 search://
@@ -2123,7 +2145,7 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
 
   const executePasteAction = useCallback(async () => {
     // Object Panel / 设置页等虚拟页无粘贴语义（与仪表盘/回收站同源守卫）
-    if (isObjectsPath(currentPath) || isObjectSearchPath(currentPath) || isSettingsPath(currentPath) || isSettingsSearchPath(currentPath)) return;
+    if (isObjectsPath(currentPath) || isObjectSearchPath(currentPath) || isSettingsPath(currentPath) || isSettingsSearchPath(currentPath) || isPluginPath(currentPath)) return;
     let source = clipboard;
     if (!source || source.files.length === 0) {
       // 应用内剪贴板为空 → 读取系统剪贴板（GTK/Qt 文件管理器复制的
@@ -2827,7 +2849,7 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
             flexWrap: 'wrap',
             alignItems: 'center',
             gap: '8px',
-            marginBottom: (isSettingsPath(currentPath) || isSettingsSearchPath(currentPath)) ? 0 : '16px',
+            marginBottom: (isSettingsPath(currentPath) || isSettingsSearchPath(currentPath) || isPluginPath(currentPath)) ? 0 : '16px',
             padding: '8px 8px 0',
             paddingBottom: topBarWrapped ? 8 : 0,
             borderBottom: '1px solid',
@@ -2886,7 +2908,7 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
           <div ref={sortZoneRef} data-kb-zone="topbar-sort" onKeyDown={handleTopBarKeyDown} style={{ flexShrink: 0, marginLeft: 'auto' }}>
             {/* Object Panel / 设置页无排序/视图语义：空占位（布局 hooks 依赖
                 该 ref），topbar-sort 键盘分区已跳过注册 */}
-            {!isObjectsPath(currentPath) && !isObjectSearchPath(currentPath) && !isSettingsPath(currentPath) && (
+            {!isObjectsPath(currentPath) && !isObjectSearchPath(currentPath) && !isSettingsPath(currentPath) && !isPluginPath(currentPath) && (
               <SortControls
                 sortBy={sortBy}
                 sortOrder={sortOrder}
@@ -3058,6 +3080,8 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
             />
           </Suspense>
         </div>
+      ) : isPluginPath(currentPath) ? (
+        <PluginView path={currentPath} isActive={isActive} plugins={plugins} />
       ) : (isSettingsPath(currentPath) || isSettingsSearchPath(currentPath)) ? (
         // 设置页/设置搜索（review 26 / 设置搜索）：独占内容区（与仪表盘/
         // 对象面板同构）；隐藏标签页不渲染内容（外观预览复用 .file-list-item
@@ -3509,7 +3533,7 @@ export function ExplorerTab({ tabId, isActive, initialPath, onPathChange, onCont
         </div>
       )}
 
-      {currentPath !== 'app://dashboard' && !isObjectsPath(currentPath) && !isObjectSearchPath(currentPath) && !isSettingsPath(currentPath) && (
+      {currentPath !== 'app://dashboard' && !isObjectsPath(currentPath) && !isObjectSearchPath(currentPath) && !isSettingsPath(currentPath) && !isPluginPath(currentPath) && (
         <StatusBar totalItems={files.length} selectedCount={selectedFiles.size} selectionHint={selectionHint} hoveredFile={hoveredFile} />
       )}
     </div>

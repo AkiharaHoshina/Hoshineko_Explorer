@@ -45,6 +45,7 @@ import { ExplorerTab } from "./components/ExplorerTab";
 import { OpenWithDialog } from "./components/OpenWithDialog";
 import { PropertiesDialog } from "./components/PropertiesDialog";
 import { useLocalStorage } from "./hooks/useLocalStorage";
+import { usePlugins } from "./hooks/usePlugins";
 import { resetSettingsToDefaults } from "./config/write";
 import { hasStoredValue } from "./config/bootstrap";
 import { useUiZoom } from "./hooks/useUiZoom";
@@ -396,6 +397,9 @@ function AppContent() {
    * 只在跨窗口触发），文件右键菜单「固定到侧边栏」与侧边栏需要
    * 共享同一份状态，故由 App 持有并下发。
    */
+  /** 插件列表（v5.x 插件 v1）：侧边栏入口 + plugin:// 视图路由 */
+  const { plugins } = usePlugins();
+
   const [pinnedDirs, setPinnedDirs] = useLocalStorage<SidebarPinnedItem[]>(
     "sidebar.pinned",
     [],
@@ -2851,6 +2855,7 @@ function AppContent() {
             onPinObject={(obj) => pinObjectProjection("sidebar", obj)}
             onMovePinAcross={movePinnedAcross}
             showPinBadges={showPinBadges}
+            plugins={plugins}
             onPinnedContextMenu={handlePinnedDirContextMenu}
             onPlaceContextMenu={handlePlaceContextMenu}
             showDashboardPlace={showDashboard}
@@ -2937,6 +2942,7 @@ function AppContent() {
                     onSettingsSearchRecord={recordSettingsSearch}
                     onSettingsSearchHistoryClear={clearSettingsSearchHistory}
                     searchRecentCount={searchRecentCount}
+                    plugins={plugins}
                     onNetworkToggle={toggleNetwork}
                     onSortByChange={setSortBy}
                     onSortOrderChange={setSortOrder}

@@ -11,6 +11,7 @@ import { createAddressBarDropHandler } from "../utils/addressBarDrop";
 import { isPinReorderDragActive } from "../utils/pinReorderDrag";
 import { isSearchPath, parseSearchPath } from "../utils/searchPath";
 import { isSettingsPath, parseSettingsPath, SETTINGS_CATEGORIES } from "../utils/settingsPath";
+import { isPluginPath, parsePluginPath } from "../utils/pluginPath";
 import { isObjectsPath, parseObjectsPath, buildObjectsPath, OBJECTS_CLASS_LABEL } from "../utils/objectsPath";
 import { isObjectSearchPath, parseObjectSearchPath, objectSearchBasePath } from "../utils/objectSearchPath";
 import { t } from "../i18n";
@@ -198,6 +199,8 @@ export const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
    * 「设置胶囊 + 类段 + 子页段」——胶囊回设置根、类段回类页、子页为
    * 末段。设置页无真实目录，段不接收拖放。
    */
+  const isPluginVirtual = isPluginPath(currentPath);
+  const parsedPlugin = useMemo(() => (isPluginVirtual ? parsePluginPath(currentPath) : null), [isPluginVirtual, currentPath]);
   const isSettingsVirtual = isSettingsPath(currentPath);
   const parsedSettings = useMemo(() => (isSettingsVirtual ? parseSettingsPath(currentPath) : null), [isSettingsVirtual, currentPath]);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -274,7 +277,7 @@ export const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
   useEffect(() => {
     // 回收站/搜索态/Object Panel/设置页虚拟路径无真实目录段，跳过软链接
     // 检测（segmentPaths 会是无意义的前缀，如 /trash:）
-    if (isTrashVirtual || isSearchVirtual || isObjectsVirtual || isObjectSearchVirtual || isSettingsVirtual) return;
+    if (isTrashVirtual || isSearchVirtual || isObjectsVirtual || isObjectSearchVirtual || isSettingsVirtual || isPluginVirtual) return;
     const segmentPaths = parts.map(
       (_, i) => "/" + parts.slice(0, i + 1).join("/"),
     );
@@ -300,7 +303,7 @@ export const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [currentPath, parts, isTrashVirtual, isSearchVirtual, isObjectsVirtual, isObjectSearchVirtual, isSettingsVirtual]);
+  }, [currentPath, parts, isTrashVirtual, isSearchVirtual, isObjectsVirtual, isObjectSearchVirtual, isSettingsVirtual, isPluginVirtual]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     dropHandler?.handleDragOver(e);
@@ -681,6 +684,22 @@ export const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
           </React.Fragment>
         )}
         {ctxMenuNode}
+      </div>
+    );
+  }
+
+  // 插件视图：渲染「插件胶囊 + 视图 id」；无真实目录，不接收拖放。
+  if (isPluginVirtual && parsedPlugin) {
+    return (
+      <div ref={scrollRef} className="breadcrumb-container">
+        <Chip className="breadcrumb-chip" title={parsedPlugin.pluginId}>
+          <Icon name="extension" slot="icon" />
+          {t('settings.cat_plugins')}
+        </Chip>
+        <span className="breadcrumb-separator">/</span>
+        <Button variant="text" className="breadcrumb-item" style={{ fontWeight: 600 }}>
+          {parsedPlugin.viewId}
+        </Button>
       </div>
     );
   }

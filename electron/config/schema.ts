@@ -264,6 +264,54 @@ function oneOfArray(allowed: readonly string[]): (value: unknown) => string | nu
  * @param key - 待判断的键名
  * @returns 是否为注册表里的键
  */
+
+/**
+ * 插件配置键（v5.x 插件 v1）：`plugins.<pluginId>.<settingId>`。
+ *
+ * 插件设置由 manifest 声明，键集合是动态的，无法进静态 `CONFIG_KEYS`；
+ * 这里只做**形状**校验，具体键是否属于该插件由主进程插件管理器按
+ * `plugins.<id>.` 前缀再校验。值必须是可 JSON 序列化的标量/数组/对象。
+ */
+export function isPluginConfigKey(key: string): boolean {
+  if (!key.startsWith('plugins.')) return false;
+  const rest = key.slice('plugins.'.length);
+  if (!rest || rest.includes(' ') || rest.includes('\0')) return false;
+  // 至少两段：<pluginId>.<settingId>；pluginId 允许点（com.example.x）
+  const dot = rest.lastIndexOf('.');
+  return dot > 0 && dot < rest.length - 1;
+}
+
+/** 是否为可写入配置的键（静态 43 键或插件动态键） */
+export function isAllowedConfigKey(key: string): boolean {
+  return isConfigKey(key) || isPluginConfigKey(key);
+}
+
+/** 插件配置值的通用 JSON 校验（拒绝函数/undefined/循环引用等） */
+export function validatePluginValue(value: unknown): string | null {
+  if (value === null) return null;
+  const t = typeof value;
+  if (t === 'string' || t === 'boolean') return null;
+  if (t === 'number') return Number.isFinite(value as number) ? null : '必须是有限数字';
+  if (t !== 'object') return '插件配置值必须是 JSON 标量/数组/对象';
+  try {
+    JSON.stringify(value);
+    return null;
+  } catch {
+    return '插件配置值必须可 JSON 序列化';
+  }
+}
+
+/** 键归属的配置文件；插件键统一进 settings（恢复默认不会碰它们） */
+export function configPartOf(key: string): ConfigPart {
+  if (isPluginConfigKey(key)) return 'settings';
+  return CONFIG_KEYS[key as ConfigKey].part;
+}
+
+/** 按键类型校验值 */
+export function validateAllowedValue(key: string, value: unknown): string | null {
+  return isPluginConfigKey(key) ? validatePluginValue(value) : validateValue(key, value);
+}
+
 export function isConfigKey(key: string): key is ConfigKey {
   return Object.prototype.hasOwnProperty.call(CONFIG_KEYS, key);
 }

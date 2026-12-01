@@ -6,6 +6,8 @@ import "./Sidebar.css";
 import { t } from "../i18n";
 import { showToast } from "../utils/toast";
 import type { AllDevice, GvfsVolume, IFile } from "../types/files";
+import type { PluginInfo } from "../types/plugin";
+import { buildPluginPath } from "../utils/pluginPath";
 import { isExternalDevice, getDiskIcon } from "../utils/deviceUtils";
 import { SidebarPartitionItem } from "./SidebarPartitionItem";
 import { ContextMenu } from "@akiharahoshina/hoshineko-explorer-ui/context-menu";
@@ -93,6 +95,8 @@ interface SidebarProps {
    * Ctrl 按住时显示固定区序号角标（Ctrl+1..9 跳转语义；App 键盘监听驱动）
    */
   showPinBadges?: boolean;
+  /** 已启用插件的侧边栏入口（v5.x 插件 v1） */
+  plugins?: PluginInfo[];
   /**
    * 固定项右键回调（仅 default 变体）：App 打开固定项菜单
    * （第一组复用文件区文件夹右键菜单 + 第二组上移/下移/取消固定）。
@@ -282,6 +286,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onPinObject,
   onMovePinAcross,
   showPinBadges = false,
+  plugins = [],
   onPinnedContextMenu,
   onPlaceContextMenu,
   variant = 'default',
@@ -1363,6 +1368,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         ),
       });
+    }
+
+    // 插件侧边栏入口（contributes.sidebar；pickers 不传 plugins）
+    if (!isPicker) {
+      for (const plugin of plugins) {
+        if (!plugin.enabled) continue;
+        for (const entry of plugin.manifest.contributes.sidebar) {
+          const view = plugin.manifest.contributes.views.find((v) => v.id === entry.view);
+          if (!view) continue;
+          const target = buildPluginPath(plugin.manifest.id, entry.view);
+          const active = currentPath === target;
+          const key = `plugin:${plugin.manifest.id}:${entry.view}`;
+          nodes.push({
+            key,
+            height: itemH,
+            node: (
+              <button
+                key={key}
+                className={`sidebar-item ${active ? "active" : ""}`}
+                data-sidebar-target={target}
+                tabIndex={-1}
+                title={entry.title}
+                onClick={() => goWithPride(target, key)}
+                {...prideAttrs(key, active, false)}
+              >
+                <Icon name={entry.icon} className="sidebar-icon" filled={active} />
+                <span className="sidebar-label">
+                  <MarqueeText enabled={marqueeEnabled}>{entry.title}</MarqueeText>
+                </span>
+              </button>
+            ),
+          });
+        }
+      }
     }
 
     if (!hideTrash) {

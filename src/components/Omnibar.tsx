@@ -14,6 +14,7 @@ import { parseObjectSearchPath } from "../utils/objectSearchPath";
 import { parseSettingsSearchPath } from "../utils/settingsSearchPath";
 import { isSearchSchemaPath } from "../utils/searchSchema";
 import { isObjectsPath } from "../utils/objectsPath";
+import { isPluginPath } from '../utils/pluginPath';
 import { isSettingsPath } from "../utils/settingsPath";
 import { registerKeyboardZone, focusNextKeyboardZone, setCurrentKeyboardZone } from "../utils/focusZones";
 import { showToast } from "../utils/toast";
@@ -97,6 +98,7 @@ function isVirtualAddressInput(v: string): boolean {
     isSearchSchemaPath(v) ||
     isObjectsPath(v) ||
     isSettingsPath(v) ||
+    isPluginPath(v) ||
     v === 'trash://' ||
     v.startsWith('trash://') ||
     v === 'app://dashboard' ||
@@ -166,7 +168,8 @@ function useOmnibarCommon({
       currentPath.startsWith('trash://') ||
       isSearchSchemaPath(currentPath) ||
       isObjectsPath(currentPath) ||
-      isSettingsPath(currentPath)
+      isSettingsPath(currentPath) ||
+      isPluginPath(currentPath)
     ) return;
     const segments = currentPath.split('/').filter(Boolean)
       .map((_, i, arr) => '/' + arr.slice(0, i + 1).join('/'));

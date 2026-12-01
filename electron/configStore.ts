@@ -23,10 +23,12 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { cleanupTempFiles, ensurePrivateDir, readJsonFile, writeJsonAtomic } from './config/atomicFile';
-import { CONFIG_KEYS, isConfigKey, validateValue, type ConfigKey, type ConfigPart } from './config/schema';
+import { isAllowedConfigKey, isConfigKey, configPartOf, validateAllowedValue, validateValue, type ConfigPart } from './config/schema';
 
 /** 信封格式版本；结构变化时递增并写迁移 */
 const ENVELOPE_SCHEMA = 1;
+/** checksum 算法版本：2 = 先做 JSON 往返再规范化（Date 等非 JSON 值按写入后的形态计算） */
+const CHECKSUM_VERSION = 2;
 
 /** 目标文件与备份的代数（`.bak` + `.bak2`） */
 const BACKUP_GENERATIONS = 2;
@@ -234,7 +236,38 @@ function canonicalize(value: unknown): unknown {
  * @returns `sha256:<hex>`
  */
 export function computeChecksum(values: Record<string, unknown>): string {
-  const digest = createHash('sha256').update(JSON.stringify(canonicalize(values))).digest('hex');
+  // 关键：checksum 必须覆盖**写入文件后的 JSON 形态**。旧实现直接对内存值
+  // 规范化，Date 对象会被 canonicalize 当成空对象 {}，写入文件后变成 ISO
+  // 字符串 → 下次启动 checksum 永远不匹配（dashboard.recent 的 mtime 即
+  // 典型受害者，表现为最近访问重启后丢失）。先做 JSON 往返再算。
+  const stored = JSON.parse(JSON.stringify(values)) as Record<string, unknown>;
+  const digest = createHash('sha256').update(JSON.stringify(canonicalize(stored))).digest('hex');
+  return `sha256:${digest}`;
+}
+
+/**
+ * 旧版 checksum（v1）：Date 对象被当成 {}。
+ *
+ * 已发布版本写出的文件可能是该形态；加载时兼容，避免升级后立刻把合法
+ * 数据当损坏隔离（尤其是 `dashboard.recent[].mtime`）。
+ */
+function computeLegacyChecksum(values: Record<string, unknown>): string {
+  const legacy = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(legacy);
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+        // 旧实现里 Date 的 canonicalize 结果是 {}；落盘后 Date 只剩 ISO 字符串，
+        // 无法区分普通字符串，只对已知日期字段 mtime 还原。
+        out[key] = key === 'mtime' && typeof v === 'string' ? {} : legacy(v);
+      }
+      return out;
+    }
+    return value;
+  };
+  const digest = createHash('sha256')
+    .update(JSON.stringify(canonicalize(legacy(values))))
+    .digest('hex');
   return `sha256:${digest}`;
 }
 
@@ -271,9 +304,12 @@ function decodeEnvelope(raw: unknown): Envelope {
       checksumMissing: true,
     };
   }
-  if (typeof checksum !== 'string' || checksum !== computeChecksum(values as Record<string, unknown>)) {
-    return { ok: false };
-  }
+  if (typeof checksum !== 'string') return { ok: false };
+  const table = values as Record<string, unknown>;
+  const checksumOk = checksum === computeChecksum(table)
+    // 兼容旧版（信封无 checksumVersion）：Date 字段按 {} 计算
+    || (obj.checksumVersion === undefined && checksum === computeLegacyChecksum(table));
+  if (!checksumOk) return { ok: false };
   return {
     ok: true,
     values: values as Record<string, unknown>,
@@ -289,7 +325,7 @@ function decodeEnvelope(raw: unknown): Envelope {
  * @param revision - 本次修订号
  */
 function encodeEnvelope(values: Record<string, unknown>, revision: number): Record<string, unknown> {
-  return { schema: ENVELOPE_SCHEMA, revision, checksum: computeChecksum(values), values };
+  return { schema: ENVELOPE_SCHEMA, revision, checksumVersion: CHECKSUM_VERSION, checksum: computeChecksum(values), values };
 }
 
 /**
@@ -376,11 +412,11 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
   function sanitize(raw: Record<string, unknown>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(raw)) {
-      if (!isConfigKey(key)) {
+      if (!isAllowedConfigKey(key)) {
         rejectedKeys.add(key);
         continue;
       }
-      if (validateValue(key, value) !== null) {
+      if (validateAllowedValue(key, value) !== null) {
         rejectedKeys.add(key);
         continue;
       }
@@ -440,8 +476,8 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
    */
   function validatePatch(patch: Record<string, unknown>): ConfigSetResult | null {
     for (const [key, value] of Object.entries(patch)) {
-      if (!isConfigKey(key)) return { ok: false, code: 'INVALID_KEY', key };
-      const message = validateValue(key, value);
+      if (!isAllowedConfigKey(key)) return { ok: false, code: 'INVALID_KEY', key };
+      const message = validateAllowedValue(key, value);
       if (message !== null) return { ok: false, code: 'INVALID_VALUE', key, message };
     }
     return null;
@@ -533,7 +569,7 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
     // 按归属文件分组：一次 patch 可能同时触及两个文件
     const grouped: Record<ConfigPart, Record<string, unknown>> = { settings: {}, state: {} };
     for (const [key, value] of Object.entries(patch)) {
-      const part = CONFIG_KEYS[key as ConfigKey].part;
+      const part = configPartOf(key);
       grouped[part][key] = value;
     }
 
@@ -553,13 +589,13 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
   function unset(keys: string[]): ConfigSetResult {
     ensureLoaded();
     for (const key of keys) {
-      if (!isConfigKey(key)) return { ok: false, code: 'INVALID_KEY', key };
+      if (!isAllowedConfigKey(key)) return { ok: false, code: 'INVALID_KEY', key };
     }
 
     const targets: Partial<Record<ConfigPart, Record<string, unknown>>> = {};
     for (const part of PART_ORDER) {
       const present = keys.filter(
-        (key) => CONFIG_KEYS[key as ConfigKey].part === part && key in parts[part].values,
+        (key) => configPartOf(key) === part && key in parts[part].values,
       );
       if (present.length === 0) continue;
       const values = { ...parts[part].values };
@@ -681,12 +717,12 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
     snapshot,
     has(key: string): boolean {
       ensureLoaded();
-      if (!isConfigKey(key)) return false;
+      if (!isAllowedConfigKey(key)) return false;
       return key in mergedValues();
     },
     get<T = unknown>(key: string): T | undefined {
       ensureLoaded();
-      if (!isConfigKey(key)) return undefined;
+      if (!isAllowedConfigKey(key)) return undefined;
       const values = mergedValues();
       if (!(key in values)) return undefined;
       return structuredClone(values[key]) as T;

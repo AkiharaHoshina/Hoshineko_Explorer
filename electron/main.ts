@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, protocol, net, ipcMain, shell, type WebContents } from 'electron';
+import { app, BrowserWindow, Menu, Notification, protocol, net, ipcMain, shell, type WebContents } from 'electron';
 import path from 'path';
 import url from 'url';
 import os from 'os';
@@ -13,6 +13,9 @@ import type { BackendKind } from './handlers/backendInfo';
 import { registerWindowHandlers } from './handlers/window';
 import { registerThemeHandlers, startColorSchemeWatcher, stopColorSchemeWatcher } from './handlers/theme';
 import { registerPickerHandlers, type PickerConfig } from './handlers/picker';
+import { registerPluginHandlers } from './handlers/plugins';
+import { PluginHost } from './plugins/host';
+import { PLUGIN_SCHEME, registerPluginProtocol } from './plugins/protocol';
 import { createConfigStore, type ConfigChange, type ConfigSetResult } from './configStore';
 import { startConfigWatch, type ConfigWatcherHandle } from './config/watcher';
 import { buildPickerConfigValues } from './config/pickerAllowlist';
@@ -282,7 +285,9 @@ protocol.registerSchemesAsPrivileged([
   // 缺 corsEnabled 时跨源 fetch 直接失败（Unexpected server response (0)）。
   // standard 使 URL 按「主机+路径」解析（渲染侧统一用 preview://localhost
   // 前缀，pdf.js 的 URL 往返序列化不会吃掉路径首斜杠）。
-  { scheme: 'preview', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, bypassCSP: true } }
+  { scheme: 'preview', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, bypassCSP: true } },
+  // 插件 UI（v5.x 插件 v1）：动态 import ESM，必须 standard + secure + CORS
+  { scheme: PLUGIN_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
 
 // Wayland & GPU Flags
@@ -481,6 +486,45 @@ const CONFIG_DIR = path.join(
 
 /** 主进程侧配置存储（懒加载：首次访问才读盘，只读不会创建目录） */
 const configStore = createConfigStore({ dir: CONFIG_DIR });
+
+// ── 插件 v1（v5.x）──────────────────────────────────────────────────────────
+// 插件目录按 XDG 规范放数据目录；测试可用 HOSHINEKO_PLUGINS_DIR 等环境变量
+// 指向沙箱。config 只保存插件可读写配置 `plugins.<id>.*`，启用状态单独存。
+const XDG_DATA_HOME = process.env.XDG_DATA_HOME && path.isAbsolute(process.env.XDG_DATA_HOME)
+  ? process.env.XDG_DATA_HOME
+  : path.join(os.homedir(), '.local', 'share');
+const PLUGINS_DIR = process.env.HOSHINEKO_PLUGINS_DIR ?? path.join(XDG_DATA_HOME, 'HoshinekoFM', 'plugins');
+const PLUGIN_DATA_DIR = process.env.HOSHINEKO_PLUGIN_DATA_DIR ?? path.join(XDG_DATA_HOME, 'HoshinekoFM', 'plugins-data');
+const PLUGIN_STATE_FILE = path.join(CONFIG_DIR, 'plugins-state.json');
+
+const pluginHost = new PluginHost({
+  pluginsDir: PLUGINS_DIR,
+  dataDir: PLUGIN_DATA_DIR,
+  stateFile: PLUGIN_STATE_FILE,
+  getConfigValue: (key) => configStore.get(key),
+  setConfigValue: (key, value) => {
+    const result = configStore.set({ [key]: value });
+    if (!result.ok) return result.message ?? result.code;
+    broadcastConfigChange({ key, value: structuredClone(value), revision: result.revision });
+    return null;
+  },
+  notify: (message) => {
+    try {
+      new Notification({ title: 'HoshinekoFM', body: message }).show();
+    } catch { /* 无通知服务时降级日志 */ }
+    if (DEBUG_LOG) console.log('[plugin]', message);
+  },
+  onChange: () => {
+    const list = pluginHost.list();
+    for (const win of getWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('plugins:changed', list);
+    }
+  },
+  locale: () => {
+    const loc = configStore.get('settings.locale');
+    return typeof loc === 'string' && loc !== 'auto' ? loc : app.getLocale();
+  },
+});
 
 // ── 服务模式的配置监听（v0 步 6a）──────────────────────────────────────────
 // 服务模式（--portal / --filemanager1）是只读观察者：GUI 写配置后它必须跟上，
@@ -990,6 +1034,7 @@ registerWindowHandlers(getWindows, (targetPath) => {
   void createWindow(targetPath ? ['hoshinekofm', targetPath] : process.argv);
 });
 registerThemeHandlers();
+registerPluginHandlers(pluginHost);
 registerPickerHandlers((config, parent) =>
   createWindow(process.argv, { picker: true, pickerConfig: config, parent }),
 );
@@ -1048,6 +1093,9 @@ app.whenReady().then(() => {
   if (CLI_ACTION) return;
   // 移除应用菜单：屏蔽 Alt 唤出顶栏（frameless 窗口 + 自定义标题栏）
   Menu.setApplicationMenu(null);
+  // 插件 v1：协议 handler + 启动已启用插件（服务模式不加载插件）
+  registerPluginProtocol(pluginHost);
+  if (!SERVICE_ONLY_MODE) pluginHost.startAll();
   /**
    * media:// 缩略图占位图：1×1 透明 PNG（内存常量，零 IO）。
    * 用于两类回退：① 队列淘汰哨兵（缩略图未生成）——绝不回退原图，
@@ -1224,6 +1272,8 @@ app.on('before-quit', (event) => {
   stopColorSchemeWatcher();
   // 清理配置目录监听（服务模式，v0 步 6a/6d）
   stopConfigWatcher();
+  // 插件后端：先发 shutdown，进程由 stopAll 内部处理（v5.x 插件 v1）
+  try { pluginHost.stopAll(); } catch (error) { console.error('[plugin] 退出清理失败：', error); }
   // review 25：显式终止特权助手（pkexec 常驻进程）——管道 EOF 自然退出
   // 的兜底之外的双保险，确保应用关闭后不残留 root 特权进程
   killAllPrivilegedHelpers();

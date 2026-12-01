@@ -1,5 +1,6 @@
 import type { IFile, AllDevice, GvfsVolume } from './files';
 import type { PickerConfig, PinnedDirEntry, PickerViewPrefs, PickerThemeSnapshot, PickerSettings } from './picker';
+import type { PluginInfo, PluginCallResult, PluginConfigResult } from './plugin';
 
 export interface IDrive {
     name: string;
@@ -299,6 +300,23 @@ export interface IElectronAPI {
     configSet: (patch: Record<string, unknown>, expectedRevision?: number) => Promise<ConfigSetResult>;
     /** 恢复默认设置：删除所有设置类配置键（服务模式返回 READ_ONLY） */
     configResetSettings: () => Promise<ConfigSetResult>;
+    // ── 插件 v1（v5.x）────────────────────────────────────────────────────
+    /** 扫描插件目录并返回启停/运行状态 */
+    pluginsList: () => Promise<PluginInfo[]>;
+    /** 启用/停用一个插件（返回更新后的信息或错误） */
+    pluginsSetEnabled: (id: string, enabled: boolean) => Promise<PluginInfo | { ok: false; error: string }>;
+    /** 调用插件后端方法（JSON-RPC） */
+    pluginsCall: (id: string, method: string, params?: unknown) => Promise<PluginCallResult>;
+    /** 从目录安装插件（v1 手动安装；zip 属 v1.5） */
+    pluginsInstall: (dir: string) => Promise<PluginInfo | { ok: false; error: string }>;
+    /** 卸载插件（删安装目录，数据目录保留） */
+    pluginsUninstall: (id: string) => Promise<{ ok: boolean; error?: string }>;
+    /** 读取插件自己的配置键（缺省回落 manifest 默认值） */
+    pluginsConfigGet: (id: string, key: string) => Promise<PluginConfigResult>;
+    /** 写插件自己的配置键（只允许 `plugins.<id>.*`） */
+    pluginsConfigSet: (id: string, key: string, value: unknown) => Promise<PluginConfigResult>;
+    /** 订阅插件列表/运行状态变化 */
+    onPluginsChanged: (callback: (list: PluginInfo[]) => void) => () => void;
     /**
      * 订阅运行期配置变更（主进程写入成功后广播到所有窗口）。
      *
