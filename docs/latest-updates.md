@@ -1,5 +1,11 @@
 # 更新日志
 
+## v5.0.1002 — 贡献者顺序调整
+
+- 版本号升至 `5.0.1002`；AppImage 产物名变为
+  `HoshinekoFM-5.0.1002.AppImage` / `HoshinekoFM-5.0.1002-size.AppImage`。
+- 关于页贡献者顺序调整为：AkiharaHoshina → Akihara Saori → sb-child → bhimio1。
+
 ## v5.0.1001 — 新增贡献者 Akihara Saori
 
 - 版本号升至 `5.0.1001`；AppImage 产物名变为

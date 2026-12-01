@@ -1098,9 +1098,9 @@ const GITHUB_REPO_URL = 'https://github.com/AkiharaHoshina/Hoshineko_Explorer';
 /** 贡献者条目：头像资源 + 个人主页地址（点击打开） */
 const CONTRIBUTORS: ReadonlyArray<{ name: string; avatar: string; url: string }> = [
   { name: 'AkiharaHoshina', avatar: hoshinaAvatar, url: 'https://github.com/AkiharaHoshina' },
+  { name: 'Akihara Saori', avatar: saoriAvatar, url: 'https://www.baidu.com/s?wd=800CNY%E5%8F%AF%E4%BB%A5%E5%96%82%E5%A4%A7%E8%82%A5%E9%B1%BC%E5%90%83%E5%A4%9A%E5%B0%91%E7%9B%86%E7%99%BD%E7%B1%B3%E9%A5%AD' },
   { name: 'sb-child', avatar: sbchildAvatar, url: 'https://github.com/sb-child' },
   { name: 'bhimio1', avatar: bhimio1Avatar, url: 'https://github.com/bhimio1' },
-  { name: 'Akihara Saori', avatar: saoriAvatar, url: 'https://www.baidu.com/s?wd=800CNY%E5%8F%AF%E4%BB%A5%E5%96%82%E5%A4%A7%E8%82%A5%E9%B1%BC%E5%90%83%E5%A4%9A%E5%B0%91%E7%9B%86%E7%99%BD%E7%B1%B3%E9%A5%AD' },
 ];
 
 export const AboutSettings: React.FC = () => {
