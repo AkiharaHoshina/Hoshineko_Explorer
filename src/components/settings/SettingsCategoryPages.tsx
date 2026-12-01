@@ -21,6 +21,7 @@ import hoshinaAvatar from '../../../assets/hoshina.jpg';
 import sbchildAvatar from '../../../assets/sbchild.jpg';
 import bhimio1Avatar from '../../../assets/bhimio1.jpg';
 import saoriAvatar from '../../../assets/saori.jpg';
+import bannerImage from '../../../assets/banner.png';
 
 // ══════════════════════════════════════════════════════════════════════
 // review 26 设置页面化：各分类页（settings://<cat>）。全部设置立即生效。
@@ -1112,6 +1113,13 @@ export const AboutSettings: React.FC = () => {
   }, []);
   return (
     <>
+      {/* 关于页横幅：位于页面标题（关于）与测试阶段行之间 */}
+      <img
+        className="settings-about-banner"
+        src={bannerImage}
+        alt="Hoshineko"
+        draggable={false}
+      />
       {/* review 29.2：测试阶段（Anyneko (Modular Experimental)）行位于版本之前，UI 与版本号行一致 */}
       <div className="settings-about-row">
         <span className="settings-row__label">{t('settings.beta_stage')}</span>

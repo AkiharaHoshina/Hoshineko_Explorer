@@ -277,6 +277,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 关于页横幅：标题与测试阶段之间的整宽图片 */
+.settings-about-banner {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+  margin: 0 0 16px;
+  user-select: none;
+}
+
 /* 关于页贡献者：行下圆形头像按钮组（图片铺满、可 Tab 聚焦 + 焦点环） */
 .settings-about-contributors {
   display: flex;

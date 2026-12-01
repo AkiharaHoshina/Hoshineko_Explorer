@@ -1,5 +1,11 @@
 # 更新日志
 
+## v5.1.1000 — 关于页横幅
+
+- 版本号升至 `5.1.1000`；AppImage 产物名变为
+  `HoshinekoFM-5.1.1000.AppImage` / `HoshinekoFM-5.1.1000-size.AppImage`。
+- 设置 → 关于：在页面标题与测试阶段之间新增 `assets/banner.png` 横幅（整宽、自适应、圆角）。
+
 ## v5.0.1003 — 插件体系 v1
 
 - 版本号升至 `5.0.1003`；AppImage 产物名变为
