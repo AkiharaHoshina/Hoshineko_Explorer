@@ -84,17 +84,19 @@ const path = require('path');
       h.assert.ok(switched.value, '应能切换到固定项所在的 Places 页');
       await h.waitFor(picker, `[...document.querySelectorAll('.sidebar-page')].findIndex((p) => p.hasAttribute('data-active')) === ${pageIndex.value}`);
     }
-    // 布局完成前 rect 可能还是 0×0，等有尺寸再点
+    // 布局完成前 rect 可能还是 0×0；翻页还有 180ms 滑入动画
+    // （.sidebar-page[data-active] 的 translateX/opacity）：data-active 与
+    // rect>0 在动画第一帧就成立，而动画期间条目 rect 还在移动，紧接着的
+    // 坐标点击会丢事件（实测 0ms 失败、≥100ms 通过）。等动画**真正结束**
+    // （getAnimations() 为空）而不是盲等固定时长——prefers-reduced-motion
+    // 下没有动画，条件立刻成立。
     await h.waitFor(picker, `(() => {
+      const page = document.querySelector('.sidebar-page[data-active]');
       const el = document.querySelector(${JSON.stringify(pinItem)});
-      if (!el) return false;
+      if (!page || !el || page.getAnimations().length > 0) return false;
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     })()`);
-    // 翻页有 180ms 滑入动画（.sidebar-page[data-active]）：data-active 与
-    // rect>0 在动画第一帧就成立，立即点击在无头/软件渲染下会丢事件
-    // （实测 0ms 失败、≥100ms 通过；按动画时长留 220ms）
-    await h.sleep(220);
     await h.clickEl(picker, pinItem);
     await h.waitFor(picker, `!!document.querySelector('.file-list-item[data-path="${pin1}/a.txt"]')`);
     await h.js(picker, `window.electron.resolvePicker(null); true`);
