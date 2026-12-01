@@ -223,6 +223,38 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ path, isActive, onNa
     focusPageControl(el);
   }, [pageControls, focusPageControl]);
 
+  /**
+   * 焦点滚动**底部**补量（Chromium 焦点滚动只保证内层 focusable 可见）。
+   *
+   * md-* 按钮的焦点目标是 shadow 内的内层 `<button>`（约 20px），而可见
+   * 描边/底色画在更高的宿主上（宿主自带上下 padding 10px），焦点环还外扩
+   * 几像素。Chromium 的焦点滚动把**内层按钮**贴到滚动容器底边，宿主底部那
+   * 一截就被容器裁掉——关于页 GitHub 按钮实测：容器底 583、宿主底 593，
+   * 底部描边整条看不见（e2e 27c）。
+   *
+   * 这里在 focusin（冒泡；shadow 内目标会被重定向到宿主，正好是我们要量
+   * 的盒子）后补一次**最小**滚动：只补「宿主底 - 容器底」的差额，不居中、
+   * 不多滚；比宿主还高的视口不动。rAF + 100ms 二次校正与
+   * `focusPageControl` 同款——Chromium 的回放式焦点滚动可能晚于 focusin，
+   * 立即执行会被它覆盖（该函数幂等，重复执行无副作用）。
+   */
+  const handlePageFocusFollow = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
+    const sc = e.currentTarget;
+    const target = e.target as HTMLElement | null;
+    if (!target || target === sc) return;
+    // 吸顶预览区自带滚动跟随（focusPageControl 处理），此处不重复
+    if (target.closest('.settings-preview-fixed')) return;
+    const adjust = () => {
+      const s = sc.getBoundingClientRect();
+      const r = target.getBoundingClientRect();
+      if (r.height > s.height) return;
+      const deficit = r.bottom - s.bottom;
+      if (deficit > 0) sc.scrollTop += deficit;
+    };
+    requestAnimationFrame(adjust);
+    setTimeout(adjust, 100);
+  }, []);
+
   /** 设置搜索命中行 roving 焦点（search-results 站；与对象根页命中行
    *  同源：当前或第一个 [data-settings-nav]——渲染期同步命令式回调） */
   const searchResultsFocusRef = useRef<() => void>(() => {});
@@ -366,7 +398,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ path, isActive, onNa
     const total = settingsSearchTotal(groups);
     return (
       <div className="settings-page" ref={rootRef} data-kb-zone="settings">
-        <div className="settings-page-scroll">
+        <div className="settings-page-scroll" onFocus={handlePageFocusFollow}>
           <div className="object-panel-header">
             <Icon name="search" className="object-panel-header-icon" />
             <div className="object-panel-title">{t('settings.search_title')}</div>
@@ -469,7 +501,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ path, isActive, onNa
   return (
     <div className="settings-page" ref={rootRef} data-kb-zone="settings" onKeyDown={handlePageKeyDown}>
       {parsed.cat === null ? (
-        <div className="settings-page-scroll">
+        <div className="settings-page-scroll" onFocus={handlePageFocusFollow}>
           {/* review 29.1：主页标题与对象面板一模一样（复用
               .object-panel-header/.object-panel-title/.object-panel-hint） */}
           <div className="object-panel-header">
@@ -498,7 +530,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ path, isActive, onNa
           {cardMenuNode}
         </div>
       ) : (
-        <div className="settings-page-scroll">
+        <div className="settings-page-scroll" onFocus={handlePageFocusFollow}>
           {/* review 29.1：分类页标题与对象面板类页一模一样（图标 +
               20px/600 标题） */}
           <div className="object-panel-header">
