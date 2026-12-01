@@ -1,5 +1,12 @@
 # 更新日志
 
+## v5.0.1001 — 新增贡献者 Akihara Saori
+
+- 版本号升至 `5.0.1001`；AppImage 产物名变为
+  `HoshinekoFM-5.0.1001.AppImage` / `HoshinekoFM-5.0.1001-size.AppImage`。
+- 设置 → 关于 → 贡献者新增 **Akihara Saori**（头像 `assets/saori.jpg`，
+  交互与其余贡献者一致，点击打开其指定链接）。
+
 ## v5.0.1000 — 测试阶段 Anyneko (Modular Experimental)
 
 - 版本号升至 `5.0.1000`；AppImage 产物名变为
