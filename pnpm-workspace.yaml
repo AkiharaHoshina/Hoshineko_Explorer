@@ -1,5 +1,27 @@
+# pnpm workspace（v4.0.1000 起唯一包管理器为 pnpm）
+#
+# - `packages`：宿主在仓库根（"."），新增内部包放 `packages/*`
+#   （`@akiharahoshina/hoshineko-explorer-ui` 等）。仓库根 `package.json`
+#   是 `"private": true`，永不发布。
+# - `allowBuilds`：pnpm 12 的构建脚本审批表（pnpm 从本文件读取，
+#   `pnpm config list` 会回显）。npm 12 的 `allowScripts` 已从
+#   package.json 删除——只保留这一份，避免两张清单漂移。
+#   `node-pty` 必须为 true（原生模块不编译则终端不可用）；
+#   `esbuild` 必须为 true（Vite 构建依赖其原生二进制）；
+#   `electron-winstaller` / `usocket` 显式拒绝（后者由
+#   scripts/remove-usocket.cjs 删除，见 AGENTS.md）。
+packages:
+  - '.'
+  - 'packages/*'
+
+# 扁平布局与 npm 一致（electron-builder 收生产依赖、node-pty 原生模块、
+# @electron/rebuild 都按这个布局最稳）。pnpm 12 起非 registry 类配置
+# 不再从 .npmrc 读取，必须写进本文件（`pnpm config get node-linker` 可验证）。
+nodeLinker: hoisted
+
 allowBuilds:
-  electron: set this to true or false
-  electron-winstaller: set this to true or false
-  esbuild: set this to true or false
-  node-pty: false
+  electron: true
+  electron-winstaller: false
+  esbuild: true
+  node-pty: true
+  usocket: false

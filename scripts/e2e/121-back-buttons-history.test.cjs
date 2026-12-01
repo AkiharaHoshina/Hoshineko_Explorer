@@ -123,8 +123,7 @@ const path = require('path');
       row?.querySelectorAll('.settings-checkbox-option')[1]?.click();
       return true;
     })()`, true);
-    await h.sleep(300);
-    const stored = (await h.js(win, `JSON.parse(localStorage.getItem('settings.backButtons') || 'null')`)).value;
+    const stored = await h.waitForConfig('settings.backButtons', ['up', 'undo'], 8000);
     h.assert.deepStrictEqual(stored, ['up', 'undo'], `勾选后应持久化两项（实际 ${JSON.stringify(stored)}）`);
 
     // 上限输入：非法值不写入、失焦回退；合法值立即生效
@@ -136,17 +135,13 @@ const path = require('path');
       return true;
     })()`, true);
     await h.sleep(300);
-    const afterInvalid = await h.js(win, `(() => ({
-      limit: JSON.parse(localStorage.getItem('settings.backHistoryLimit') || 'null'),
-      value: document.querySelector(${JSON.stringify(limitField)})?.value ?? '',
-    }))()`);
-    h.assert.strictEqual((await h.js(win, `JSON.parse(localStorage.getItem('settings.backHistoryLimit') || 'null')`)).value, null,
+    h.assert.strictEqual(h.getConfig('settings.backHistoryLimit'), undefined,
       '非法上限（3）不应写入设置');
     h.assert.strictEqual((await h.js(win, `document.querySelector(${JSON.stringify(limitField)})?.value ?? ''`)).value, '10',
       '非法上限失焦/提交后应回退为 10');
     await h.setReactInput(win, limitField, '15');
     await h.sleep(300);
-    h.assert.strictEqual((await h.js(win, `JSON.parse(localStorage.getItem('settings.backHistoryLimit') || 'null')`)).value, 15,
+    h.assert.strictEqual(h.getConfig('settings.backHistoryLimit'), 15,
       '合法上限（15）应立即生效');
 
     // ── 2) 按钮顺序与历史回退 ──
@@ -218,8 +213,10 @@ const path = require('path');
       fs.writeFileSync(path.join(cur, `${name}.txt`), name);
       chain.push(cur);
     }
-    // 设置值经 useLocalStorage 在启动时读取——写入后重载生效
-    await h.js(win, `localStorage.setItem('settings.backHistoryLimit', '5'); location.reload(); true`);
+    // 设置值在启动时读取——写配置后重载生效（v0 步 5 起配置是权威源，
+    // 直接写 localStorage 在配置已存在时不会被读到）
+    h.setConfig({ 'settings.backHistoryLimit': 5 });
+    win.webContents.reload();
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 15000 });
     await h.sleep(500);
     await nav(chain[0], 'a');

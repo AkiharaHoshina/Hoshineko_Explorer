@@ -22,12 +22,8 @@ const h = require('./harness.cjs');
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length > 0`);
     // 本组断言依赖网格列几何：显式锁定网格视图 + 图标 64px
     // （v0.11.34 起首次使用默认为列表 + 48px，列数不同）
-    await h.js(
-      win,
-      `localStorage.setItem('settings.viewMode', JSON.stringify('grid'));
-       localStorage.setItem('settings.iconSize', JSON.stringify(64));
-       location.reload();`,
-    );
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64 });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length > 0`);
 
     const sel = () =>
@@ -98,13 +94,9 @@ const h = require('./harness.cjs');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length > 0`);
 
-    // 关闭分组 + 切换列表视图（写 localStorage 后重载读取新偏好）
-    await h.js(
-      win,
-      `localStorage.setItem('settings.groupingEnabled', JSON.stringify(false));
-       localStorage.setItem('settings.viewMode', JSON.stringify('list'));
-       location.reload();`,
-    );
+    // 关闭分组 + 切换列表视图（写配置后重载读取新偏好）
+    h.setConfig({ 'settings.groupingEnabled': false, 'settings.viewMode': 'list' });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 4`);
 
     const waitSel = (path) =>
@@ -143,14 +135,9 @@ const h = require('./harness.cjs');
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
 
     // 恢复网格视图 + 分组（前一用例 21b 把偏好写成了 list/关闭分组，
-    // 且 localStorage 跨窗口共享——网格行的空白起点框选依赖网格布局）
-    await h.js(
-      win,
-      `localStorage.setItem('settings.viewMode', JSON.stringify('grid'));
-       localStorage.setItem('settings.iconSize', JSON.stringify(64));
-       localStorage.setItem('settings.groupingEnabled', JSON.stringify(true));
-       location.reload();`,
-    );
+    // 网格行的空白起点框选依赖网格布局）
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64, 'settings.groupingEnabled': true });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
     await h.waitFor(win, `document.querySelectorAll('.grid-row-container').length >= 2`);
 
@@ -214,7 +201,11 @@ const h = require('./harness.cjs');
   await h.run('21d Shift 范围选择（网格矩形/跨分类/锚点行基准 + 列表连续扩展）', async () => {
     const dir = h.tempDir();
     const entries = { 'zdir/inner.txt': 'i' };
-    for (let i = 1; i <= 30; i++) {
+    // 文件数必须覆盖「末列三行」：矩形的目标 = f{3*cols}，每行实际列数
+    // 随窗口/缩放变化（1400 宽 + 64px 图标约 11–12 列，即需要 ≥ 36 项）。
+    // 只用 30 项时 3*cols > 30 → 目标条目根本不存在（曾在本机 11 列时
+    // 找 f33 失败）。60 项可覆盖到 20 列。
+    for (let i = 1; i <= 60; i++) {
       entries[`f${String(i).padStart(2, '0')}.txt`] = 'x';
     }
     h.makeFileTree(dir, entries);
@@ -224,13 +215,8 @@ const h = require('./harness.cjs');
 
     // 恢复网格视图 + 分组（localStorage 跨窗口共享，前置用例可能改动）；
     // 列几何断言依赖图标 64px（v0.11.34 起默认 48px，列数不同）
-    await h.js(
-      win,
-      `localStorage.setItem('settings.viewMode', JSON.stringify('grid'));
-       localStorage.setItem('settings.iconSize', JSON.stringify(64));
-       localStorage.setItem('settings.groupingEnabled', JSON.stringify(true));
-       location.reload();`,
-    );
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64, 'settings.groupingEnabled': true });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
     await h.waitFor(win, `document.querySelectorAll('.grid-row-container').length >= 2`);
 
@@ -367,13 +353,8 @@ const h = require('./harness.cjs');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 20`);
 
-    await h.js(
-      win,
-      `localStorage.setItem('settings.viewMode', JSON.stringify('grid'));
-       localStorage.setItem('settings.groupingEnabled', JSON.stringify(false));
-       localStorage.setItem('settings.iconSize', JSON.stringify(64));
-       location.reload();`,
-    );
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.groupingEnabled': false, 'settings.iconSize': 64 });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 20`);
     await h.waitFor(win, `document.querySelectorAll('.grid-row-container').length >= 2`);
 
@@ -472,13 +453,8 @@ const h = require('./harness.cjs');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 30`);
 
-    await h.js(
-      win,
-      `localStorage.setItem('settings.viewMode', JSON.stringify('grid'));
-       localStorage.setItem('settings.groupingEnabled', JSON.stringify(false));
-       localStorage.setItem('settings.iconSize', JSON.stringify(128));
-       location.reload();`,
-    );
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.groupingEnabled': false, 'settings.iconSize': 128 });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 30`);
     await h.waitFor(win, `document.querySelectorAll('.grid-row-container').length >= 4`);
 
@@ -487,7 +463,8 @@ const h = require('./harness.cjs');
     const cols = (
       await h.js(win, `Math.max(...Array.from(document.querySelectorAll('.grid-row-container')).map((r) => r.querySelectorAll('.file-grid-item').length))`)
     ).value;
-    h.assert.ok(cols >= 5 && cols <= 9, `场景需要 5..9 列（保证 col2 存在且 row3 col2 不越界），实际 ${cols}`);
+    // 只需 col2 与 row3 存在（f(1+3*cols) 在 30 个文件内），不假设窗口宽度
+    h.assert.ok(cols >= 3 && cols <= 9, `场景需要 3..9 列（保证 col2 存在且 row3 col2 不越界），实际 ${cols}`);
 
     const f = (i) => `${dir}/f${String(i).padStart(2, '0')}.txt`;
 
@@ -607,13 +584,8 @@ const h = require('./harness.cjs');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 30`);
 
-    await h.js(
-      win,
-      `localStorage.setItem('settings.viewMode', JSON.stringify('grid'));
-       localStorage.setItem('settings.groupingEnabled', JSON.stringify(false));
-       localStorage.setItem('settings.iconSize', JSON.stringify(128));
-       location.reload();`,
-    );
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.groupingEnabled': false, 'settings.iconSize': 128 });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 30`);
     await h.waitFor(win, `document.querySelectorAll('.grid-row-container').length >= 2`);
 
@@ -693,12 +665,8 @@ const h = require('./harness.cjs');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 4`);
 
-    await h.js(
-      win,
-      `localStorage.setItem('settings.groupingEnabled', JSON.stringify(false));
-       localStorage.setItem('settings.viewMode', JSON.stringify('list'));
-       location.reload();`,
-    );
+    h.setConfig({ 'settings.groupingEnabled': false, 'settings.viewMode': 'list' });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 4`);
 
     const sel = () =>
@@ -762,13 +730,12 @@ const h = require('./harness.cjs');
     };
 
     // ── 列表视图：Down 一次只滚 ≤ 一行高度（选中下一项完整可见）──
-    await h.js(
-      win,
-      `localStorage.setItem('settings.groupingEnabled', JSON.stringify(false));
-       localStorage.setItem('settings.viewMode', JSON.stringify('list'));
-       location.reload();`,
-    );
-    await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
+    h.setConfig({ 'settings.groupingEnabled': false, 'settings.viewMode': 'list', 'settings.iconSize': 48 });
+    win.webContents.reload();
+    // 用「首项已渲染」而不是「条数 ≥ N」判定列表就绪：react-window 只渲染
+    // 视口内的行，行高随 settings.iconSize 变化（前置用例留过 128px →
+    // 只能放下 9 行），条数阈值会随布局漂移而误报。
+    await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/f001.txt"]')`);
 
     await clickLastFullyVisible();
     const beforeL = (await scrollEl()).value.top;
@@ -794,11 +761,8 @@ const h = require('./harness.cjs');
     );
 
     // ── 网格视图：Down 一次只滚 ≤ 一网格行高度 ──
-    await h.js(
-      win,
-      `localStorage.setItem('settings.viewMode', JSON.stringify('grid'));
-       location.reload();`,
-    );
+    h.setConfig({ 'settings.viewMode': 'grid' });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.grid-row-container').length >= 2`);
 
     await clickLastFullyVisible();
@@ -836,15 +800,12 @@ const h = require('./harness.cjs');
     h.makeFileTree(dir, all);
 
     const win = await h.createTestWindow({ argv: ['electron', dir] });
-    await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
+    // 首屏只等「首项已渲染」：行高随 settings.iconSize（前置用例可能留 128px）
+    // 与视图模式变化，条数阈值会随布局漂移（详见 21f 同处注释）
+    await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/f01.txt"]')`);
 
-    await h.js(
-      win,
-      `localStorage.setItem('settings.viewMode', JSON.stringify('grid'));
-       localStorage.setItem('settings.groupingEnabled', JSON.stringify(false));
-       localStorage.setItem('settings.iconSize', JSON.stringify(64));
-       location.reload();`,
-    );
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.groupingEnabled': false, 'settings.iconSize': 64 });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
     await h.waitFor(win, `document.querySelectorAll('.grid-row-container').length >= 2`);
 
@@ -918,15 +879,12 @@ const h = require('./harness.cjs');
     h.makeFileTree(dir, entries);
 
     const win = await h.createTestWindow({ argv: ['electron', dir] });
-    await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
+    // 同上：只等首项渲染。本用例只有 13 项，若前置用例留下 list + 128px 图标，
+    // 视口只放得下 9 行 → 「条数 ≥ 10」永远等不到
+    await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/d01"]')`);
 
-    await h.js(
-      win,
-      `localStorage.setItem('settings.viewMode', JSON.stringify('grid'));
-       localStorage.setItem('settings.groupingEnabled', JSON.stringify(true));
-       localStorage.setItem('settings.iconSize', JSON.stringify(64));
-       location.reload();`,
-    );
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.groupingEnabled': true, 'settings.iconSize': 64 });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 10`);
     await h.waitFor(win, `document.querySelectorAll('.grid-row-container').length >= 3`);
 

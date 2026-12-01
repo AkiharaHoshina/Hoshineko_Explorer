@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Dialog } from './Dialog';
-import { Button } from './Button';
-import { Icon } from './Icon';
-import { OutlinedTextField, Checkbox } from './md';
+import { Dialog } from '@akiharahoshina/hoshineko-explorer-ui/dialog';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { OutlinedTextField, Checkbox } from '@akiharahoshina/hoshineko-explorer-ui/md';
 import type { MdCheckbox as MdCheckboxElement } from '@material/web/checkbox/checkbox.js';
 import { showToast } from '../utils/toast';
 import { formatFileOpError } from '../utils/fileOperations';

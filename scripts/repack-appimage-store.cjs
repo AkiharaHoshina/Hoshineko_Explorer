@@ -8,7 +8,7 @@
  * AppImage 约 550 MB，但启动接近解包后的 ~0.9 s——冷启动瓶颈就是 squashfs
  * 的 gzip 解压。本脚本用系统 `unsquashfs`/`mksquashfs` 完成重打包。
  *
- * 用法（`npm run electron:build` 已自动串联）：
+ * 用法（`pnpm run electron:build` 已自动串联）：
  *   node scripts/repack-appimage-store.cjs
  *
  * 依赖：squashfs-tools（unsquashfs/mksquashfs）。未安装时给出明确提示。

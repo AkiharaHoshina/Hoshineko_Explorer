@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef } from 'react';
-import { Icon } from './Icon';
-import { IconButton } from './IconButton';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { IconButton } from '@akiharahoshina/hoshineko-explorer-ui/icon-button';
 import { TerminalPane } from './TerminalPane';
 import { t } from '../i18n';
 import { DEFAULT_TERMINAL_HEIGHT } from './terminalConstants';

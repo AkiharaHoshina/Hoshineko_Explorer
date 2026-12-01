@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { IFile } from '../types/files';
-import { Button } from './Button';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
 import type { MdSwitch as MdSwitchElement } from '@material/web/switch/switch.js';
-import { OutlinedTextField, Switch } from './md';
+import { OutlinedTextField, Switch } from '@akiharahoshina/hoshineko-explorer-ui/md';
 import { changePermissions } from '../utils/fileOperations';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { t } from '../i18n';

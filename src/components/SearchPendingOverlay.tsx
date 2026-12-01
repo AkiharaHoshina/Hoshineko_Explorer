@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button } from './Button';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
 import { t } from '../i18n';
 import './SearchPendingOverlay.css';
 

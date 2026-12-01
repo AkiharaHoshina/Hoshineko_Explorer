@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { ConfigChange, ConfigDiagnostics, ConfigSetResult, ConfigSnapshot } from './configStore';
 
 /** 对象写成功广播载荷（review 25 ④；与 src/types/electron.d.ts 的 ObjectWriteEvent 同构） */
 interface ObjectWriteEventPayload {
@@ -12,7 +13,135 @@ interface ObjectWriteEventPayload {
   nice?: number;
 }
 
+/**
+ * 从本窗口的 localStorage 收集旧配置键（迁移源）。
+ *
+ * 只在 preload 里做：**必须在取快照之前**，否则快照里会缺刚迁移的键。
+ * 不维护键清单——主进程的 `migrate` 按 schema 过滤未知键与非法值。
+ *
+ * @returns 键值对；读取失败（禁用存储等）返回空表
+ */
+function collectLegacyConfig(): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (!key.startsWith('settings.') && !key.startsWith('sidebar.') && !key.startsWith('dashboard.')) continue;
+      const raw = localStorage.getItem(key);
+      if (raw === null) continue;
+      try {
+        out[key] = JSON.parse(raw);
+      } catch {
+        // 历史脏数据（裸字符串等）：跳过，主进程也会按 schema 拒绝
+      }
+    }
+  } catch (error) {
+    console.error('[config] 读取旧存储失败：', error);
+  }
+  return out;
+}
+
+/**
+ * 把旧存储**同步**交给主进程补齐（settings 文件已存在时主进程直接返回
+ * `ALREADY_MIGRATED`，代价很小）。旧存储为空则完全跳过这次 IPC。
+ */
+const legacyMigrationResult = (() => {
+  try {
+    const legacy = collectLegacyConfig();
+    if (Object.keys(legacy).length === 0) return null;
+    return ipcRenderer.sendSync('config:migrate-sync', legacy) as ConfigSetResult | null;
+  } catch (error) {
+    console.error('[config] 同步迁移失败：', error);
+    return null;
+  }
+})();
+
+/**
+ * 启动配置快照：在 preload 顶层**同步**取一次（迁移之后，保证含刚补齐的键）。
+ *
+ * 必须在页面脚本之前拿到——`settings.uiScale` 要在 React 首帧前 `setUiZoom`
+ * （异步会让 AutoSizer 初始测量为 0、文件列表不出行），`settings.locale` 要在
+ * i18n 模块求值时可用。窗口由主进程在 `app.whenReady()` 之后创建，此时
+ * `config:snapshot` 的 handler 已注册。
+ *
+ * 任何异常都回落 `undefined`（渲染层用 schema 默认值），不让配置读失败把窗口
+ * 拖成白屏。
+ */
+const configSnapshot: ConfigSnapshot | undefined = (() => {
+  try {
+    const result = ipcRenderer.sendSync('config:snapshot') as ConfigSnapshot | undefined;
+    return result && typeof result === 'object' && 'values' in result ? result : undefined;
+  } catch (error) {
+    console.error('[config] 启动快照获取失败：', error);
+    return undefined;
+  }
+})();
+
+/**
+ * 配置变更订阅者（每个窗口一个 `ipcRenderer` 监听，见 `configOnChanged`）。
+ * @type {Set<(change: ConfigChange) => void>}
+ */
+const configChangeListeners = new Set<(change: ConfigChange) => void>();
+
+/**
+ * 广播分发：一个监听 → 所有订阅者。单个订阅者抛错不能拖垮其余订阅者
+ * （某个 hook 的 setState 失败不该让其他设置失去同步）。
+ */
+ipcRenderer.on('config:changed', (_event, change: ConfigChange) => {
+  for (const listener of [...configChangeListeners]) {
+    try {
+      listener(change);
+    } catch (error) {
+      console.error('[config] 变更订阅者异常：', error);
+    }
+  }
+});
+
 contextBridge.exposeInMainWorld('electron', {
+  /** 启动时的配置快照（只读；运行期变更订阅见 configOnChanged，v0 步 4） */
+  configSnapshot,
+  /**
+   * 本窗口建窗时同步迁移旧存储的结果（null = 旧存储里没有可迁移的键）。
+   * 仅供诊断/测试断言；正常逻辑不依赖它。
+   */
+  configLegacyMigration: legacyMigrationResult,
+  /** 配置诊断：目录/状态/修订号/坏文件清单（不含配置值） */
+  configDiagnostics: () => ipcRenderer.invoke('config:diagnostics') as Promise<ConfigDiagnostics>,
+  /** 首次升级迁移：把旧 localStorage 里实际存在的键交给主进程落盘（服务模式返回 READ_ONLY） */
+  configMigrate: (legacy: Record<string, unknown>) =>
+    ipcRenderer.invoke('config:migrate', legacy) as Promise<ConfigSetResult>,
+  /**
+   * 写入一个键值批次（主进程是唯一写者；服务模式返回 READ_ONLY）。
+   *
+   * @param patch - 键值对（可跨 `config.json` / `state.json`）
+   * @param expectedRevision - 可选 CAS：与当前修订号不符时返回 REVISION_CONFLICT
+   */
+  configSet: (patch: Record<string, unknown>, expectedRevision?: number) =>
+    ipcRenderer.invoke('config:set', patch, expectedRevision) as Promise<ConfigSetResult>,
+  /**
+   * 恢复默认设置：删除所有设置类配置键（主进程侧按 schema 的 `part` 判定）。
+   *
+   * 服务模式返回 READ_ONLY。成功后主进程会为每个被删除的键广播
+   * `config:changed { removed: true }`，订阅方各自回落到默认值。
+   */
+  configResetSettings: () => ipcRenderer.invoke('config:reset-settings') as Promise<ConfigSetResult>,
+  /**
+   * 订阅运行期配置变更（主进程写入成功后向所有窗口广播）。
+   *
+   * 每个窗口只有**一个** `ipcRenderer` 监听，由本模块分发给所有订阅者：
+   * `useLocalStorage` 在每个窗口有 60+ 个实例，逐个挂 `ipcRenderer.on`
+   * 会撞上 EventEmitter 的 10 个监听上限（实测 MaxListenersExceededWarning）。
+   *
+   * @param listener - 收到单键变更时调用
+   * @returns 取消订阅函数（组件卸载时调用）
+   */
+  configOnChanged: (listener: (change: ConfigChange) => void) => {
+    configChangeListeners.add(listener);
+    return () => {
+      configChangeListeners.delete(listener);
+    };
+  },
   /** 读取 Matugen 主题 CSS（传 customPath 时读该文件，否则读默认 ~/.config/matugen/theme.css） */
   getThemeCss: (customPath?: string) => ipcRenderer.invoke('theme:get-css', customPath),
   /** 加载用户选择的 Matugen 配置文件/目录（css 或颜色 json；目录内自动查找） */
@@ -149,16 +278,6 @@ contextBridge.exposeInMainWorld('electron', {
   openPicker: (options: { mode: 'file' | 'folder' | 'files' | 'items' }) => ipcRenderer.invoke('picker:open', options),
   getPickerConfig: () => ipcRenderer.invoke('picker:get-config'),
   resolvePicker: (paths: string[] | null) => ipcRenderer.invoke('picker:resolve', paths),
-  /** 上报侧边栏固定项（主进程落盘快照，供服务模式选择器窗口显示固定目录） */
-  setPinnedDirs: (pinnedDirs: unknown) => ipcRenderer.invoke('app:set-pinned-dirs', pinnedDirs),
-  /** 上报选择器显示偏好（主进程落盘快照，供服务模式选择器窗口跟随视图模式等只读设置） */
-  setPickerViewPrefs: (prefs: unknown) => ipcRenderer.invoke('app:set-picker-view-prefs', prefs),
-  /** 上报主题快照（settings.theme 配置 + settings.darkMode）：落盘供服务模式选择器/保存器注入 */
-  setThemeSnapshot: (config: unknown, darkMode: boolean | null) =>
-    ipcRenderer.invoke('app:set-theme-snapshot', { config, darkMode }),
-  /** 上报选择器设置快照（确认时同步组，如搜索分类；locale 可选）：设置确认时落盘 */
-  setPickerSettings: (settings: { searchGroupByDir: boolean; showFullPathTitle: boolean; locale?: string }) =>
-    ipcRenderer.invoke('app:set-picker-settings', settings),
   readFile: (path: string) => ipcRenderer.invoke('fs:read-file', path),
   readPreviewText: (path: string) => ipcRenderer.invoke('fs:read-preview-text', path),
   listArchive: (path: string, requestId?: string) => ipcRenderer.invoke('fs:list-archive', path, requestId),

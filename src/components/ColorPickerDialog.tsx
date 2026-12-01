@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Dialog } from './Dialog';
-import { Button } from './Button';
+import { Dialog } from '@akiharahoshina/hoshineko-explorer-ui/dialog';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
 import { t } from '../i18n';
 import { hexToHsv, hsvToHex, hueToHex, normalizeHex } from '../services/themeEngine';
 import { THEME_PRESETS } from '../types/theme';

@@ -23,12 +23,10 @@ const path = require('path');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
-    /** 写入 settings.theme（useLocalStorage：对象单层 stringify）并重载 */
+    /** 写入 settings.theme 并重载（配置是权威源） */
     const setTheme = async (cfg) => {
-      await h.js(
-        win,
-        `localStorage.setItem('settings.theme', ${JSON.stringify(JSON.stringify(cfg))}); location.reload(); true`,
-      );
+      h.setConfig({ 'settings.theme': cfg });
+      win.webContents.reload();
       await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 15000 });
     };
 
@@ -68,7 +66,7 @@ const path = require('path');
     const stateDms = path.join(base, 'state', 'dms');
     fs.mkdirSync(stateDms, { recursive: true });
     const img = path.join(base, 'wallpaper.png');
-    fs.writeFileSync(img, Buffer.from(h.PNG_1PX_BASE64, 'base64'));
+    fs.writeFileSync(img, Buffer.from(h.PNG_1PX_OPAQUE_BASE64, 'base64'));
     fs.writeFileSync(path.join(stateDms, 'session.json'),
       JSON.stringify({ wallpaperPath: img, configVersion: 7 }));
 
@@ -86,7 +84,7 @@ const path = require('path');
       );
       await h.sleep(300);
 
-      const cfg = (await h.js(win, `JSON.parse(localStorage.getItem('settings.theme') || 'null')`)).value;
+      const cfg = h.getConfig('settings.theme') ?? null;
       h.assert.strictEqual(cfg?.kind, 'wallpaper', `自动取色后主题应为 wallpaper（实际 ${cfg?.kind}）`);
       h.assert.strictEqual(cfg?.wallpaperSource, 'auto', '自动取色应记录 wallpaperSource=auto');
       h.assert.strictEqual(cfg?.wallpaperPath, img, '应使用 DMS 会话里的壁纸路径');
@@ -99,7 +97,7 @@ const path = require('path');
 
     // ── 5) 副标题对称：谁生效谁显示路径，其余恢复介绍 ──
     const wpPath = path.join(h.tempDir(), 'wallpaper.png');
-    fs.writeFileSync(wpPath, Buffer.from(h.PNG_1PX_BASE64, 'base64'));
+    fs.writeFileSync(wpPath, Buffer.from(h.PNG_1PX_OPAQUE_BASE64, 'base64'));
 
     // 先取「无主题生效」时的介绍文案作为基线
     await setTheme({ kind: 'preset', seed: '#6750A4', presetId: 'purple' });

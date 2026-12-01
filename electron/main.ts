@@ -2,7 +2,7 @@ import { app, BrowserWindow, Menu, protocol, net, ipcMain, shell, type WebConten
 import path from 'path';
 import url from 'url';
 import os from 'os';
-import { promises as fs, createReadStream, watch, type FSWatcher } from 'fs';
+import { promises as fs, createReadStream } from 'fs';
 import { Readable } from 'stream';
 import { setupPtyHandlers, killAllPty } from './pty';
 import { getThumbnail, detectMime, THUMB_QUEUE_DROPPED, cancelThumbnailJobsUnder } from './fsUtils';
@@ -12,7 +12,12 @@ import { registerSystemHandlers, setupUdisks2Monitor, setupGvfsMonitor, startBac
 import type { BackendKind } from './handlers/backendInfo';
 import { registerWindowHandlers } from './handlers/window';
 import { registerThemeHandlers, startColorSchemeWatcher, stopColorSchemeWatcher } from './handlers/theme';
-import { registerPickerHandlers, type PickerConfig, type PinnedDirEntry, type PickerViewPrefs, type PickerThemeSnapshot, type PickerSettings } from './handlers/picker';
+import { registerPickerHandlers, type PickerConfig } from './handlers/picker';
+import { createConfigStore, type ConfigChange, type ConfigSetResult } from './configStore';
+import { startConfigWatch, type ConfigWatcherHandle } from './config/watcher';
+import { buildPickerConfigValues } from './config/pickerAllowlist';
+import { derivePickerInjection } from './config/pickerInjection';
+import { CONFIG_KEYS, type ConfigKey } from './config/schema';
 import { registerServiceBackends } from './backends';
 import { PORTAL_INTERNAL_BUS_NAME } from './portalNames';
 import { ensureLauncherEntry, removeLauncherEntry, getLauncherEntryExists, type LauncherEntryEnv, type LauncherEntryKind } from './launcherEntry';
@@ -56,332 +61,40 @@ const startupSelectByWindow = new WeakMap<BrowserWindow, { fileName: string; ope
 /** 每个窗口注册的目录监听器（窗口关闭时统一移除） */
 const watchListenersByWindow = new WeakMap<WebContents, Map<string, (dir: string) => void>>();
 
-/**
- * 侧边栏固定项快照文件：GUI 渲染进程经 `app:set-pinned-dirs` 上报，
- * 主进程原子落盘（写在 **GUI 的 userData** 目录，即 LEGACY_USER_DATA_DIR，
- * 而非服务模式的 `<userData>-service`）。
- *
- * 存在原因：服务模式（--portal / --filemanager1）常驻进程的 userData
- * 与 GUI 完全隔离（见 SERVICE_ONLY_MODE 注释），其选择器窗口读不到
- * GUI 的 localStorage，侧边栏固定项为空。落一份**纯 JSON 快照**到
- * GUI 目录即可让常驻进程读取——只读我们自己的 JSON 文件、绝不触碰
- * GUI 的 Local Storage LevelDB（那是共享 userData 灾难的根源），
- * 隔离约束完好保留。
- */
-const PINNED_SNAPSHOT_FILE = path.join(LEGACY_USER_DATA_DIR, 'sidebar-pinned.json');
-
-/** 固定项快照内存缓存（GUI 模式由 IPC 上报保持最新；服务模式首次读取后缓存） */
-let pinnedSnapshotCache: PinnedDirEntry[] | null = null;
-
-/**
- * 选择器显示偏好快照文件：与固定项快照同一机制（GUI 经 IPC 上报、
- * 主进程原子落盘到 GUI userData），供服务模式常驻进程的选择器/
- * 保存器窗口注入——其 userData 隔离读不到 GUI 的 localStorage，
- * 视图模式（网格/列表）等只读偏好会永远停留在默认值。
- */
-const PICKER_PREFS_SNAPSHOT_FILE = path.join(LEGACY_USER_DATA_DIR, 'picker-prefs.json');
-
-/** 选择器偏好快照内存缓存（GUI 模式由 IPC 上报保持最新；服务模式现读文件） */
-let pickerViewPrefsSnapshotCache: PickerViewPrefs | null = null;
-
-/**
- * 选择器设置快照文件（确认时同步组）：设置对话框里开关的个性化设置
- * （如搜索分类），在主窗口设置按下确定/退出时经 IPC 上报落盘，
- * 供服务模式常驻进程的选择器/保存器窗口注入（见 同步规则.md）。
- */
-const PICKER_SETTINGS_SNAPSHOT_FILE = path.join(LEGACY_USER_DATA_DIR, 'picker-settings.json');
-
-/** 选择器设置快照内存缓存（GUI 模式由 IPC 上报保持最新；服务模式现读文件） */
-let pickerSettingsSnapshotCache: PickerSettings | null = null;
-
-/**
- * 校验选择器设置快照：任一字段非法则整体丢弃（返回 null，不注入）。
- * locale 可选（老版本 GUI 快照无该字段仍可用）：'auto' 或 `xx-XX` 形态。
- */
-function sanitizePickerSettings(input: unknown): PickerSettings | null {
-  const it = (input ?? {}) as Record<string, unknown>;
-  if (typeof it.searchGroupByDir !== 'boolean') return null;
-  if (typeof it.showFullPathTitle !== 'boolean') return null;
-  const settings: PickerSettings = {
-    searchGroupByDir: it.searchGroupByDir,
-    showFullPathTitle: it.showFullPathTitle,
-  };
-  if (it.locale !== undefined) {
-    if (typeof it.locale !== 'string' || !/^(auto|[a-z]{2}-[A-Z]{2})$/.test(it.locale)) return null;
-    settings.locale = it.locale;
-  }
-  return settings;
-}
-
-/**
- * 读取选择器设置快照（服务模式选择器窗口注入用）：
- * - GUI 模式下缓存由 `app:set-picker-settings` 保持最新，命中缓存直接返回；
- * - 服务模式下缓存恒为 null，**每次调用现读文件**——GUI 确认设置后
- *   常驻进程下次弹选择器立即看到，无需重启。
- */
-async function loadPickerSettingsSnapshot(): Promise<PickerSettings | null> {
-  if (pickerSettingsSnapshotCache !== null) return pickerSettingsSnapshotCache;
-  try {
-    const raw = await fs.readFile(PICKER_SETTINGS_SNAPSHOT_FILE, 'utf-8');
-    return sanitizePickerSettings(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 主题快照文件：与固定项/选择器偏好快照同一机制（GUI 经 IPC 上报、
- * 主进程原子落盘到 GUI userData），供服务模式常驻进程的选择器/
- * 保存器窗口注入——其 userData 隔离读不到 GUI 的 localStorage，
- * settings.theme（颜色配置）与 settings.darkMode（明暗）永远停在默认。
- */
-const THEME_SNAPSHOT_FILE = path.join(LEGACY_USER_DATA_DIR, 'theme-snapshot.json');
-
-/** 主题快照内存缓存（GUI 模式由 IPC 上报保持最新；服务模式现读文件） */
-let themeSnapshotCache: PickerThemeSnapshot | null = null;
-
-/**
- * 校验主题快照（来源可能是快照文件，可能被手改/损坏）：任一字段非法
- * 则整体丢弃（返回 null，不注入）——快照由本应用 GUI 写入，损坏意味着
- * 不该信任。config 为 null（GUI 未选主题，走 matugen 传统加载）合法。
- */
-function sanitizeThemeSnapshot(input: unknown): PickerThemeSnapshot | null {
-  const it = (input ?? {}) as Record<string, unknown>;
-  const darkMode = it.darkMode;
-  if (darkMode !== null && typeof darkMode !== 'boolean') return null;
-  const cfg = it.config;
-  if (cfg === null) return { config: null, darkMode: darkMode as boolean | null };
-  if (typeof cfg !== 'object') return null;
-  const c = cfg as Record<string, unknown>;
-  const KINDS = new Set(['preset', 'custom', 'wallpaper', 'matugen']);
-  if (typeof c.kind !== 'string' || !KINDS.has(c.kind)) return null;
-  const config: NonNullable<PickerThemeSnapshot['config']> = {
-    kind: c.kind as NonNullable<PickerThemeSnapshot['config']>['kind'],
-  };
-  for (const field of ['seed', 'presetId', 'wallpaperPath', 'matugenPath', 'scheme'] as const) {
-    const v = c[field];
-    if (v !== undefined) {
-      if (typeof v !== 'string') return null;
-      config[field] = v;
-    }
-  }
-  if (c.wallpaperSource !== undefined) {
-    if (c.wallpaperSource !== 'auto' && c.wallpaperSource !== 'pick') return null;
-    config.wallpaperSource = c.wallpaperSource;
-  }
-  if (c.contrast !== undefined) {
-    if (typeof c.contrast !== 'number' || !Number.isFinite(c.contrast)) return null;
-    config.contrast = c.contrast;
-  }
-  return { config, darkMode: darkMode as boolean | null };
-}
-
-/**
- * 读取主题快照（服务模式选择器窗口注入用）：
- * - GUI 模式下缓存由 `app:set-theme-snapshot` 保持最新，命中缓存直接返回；
- * - 服务模式下缓存恒为 null，**每次调用现读文件**——GUI 改动主题后
- *   常驻进程下次弹选择器立即看到，无需重启。
- */
-async function loadThemeSnapshot(): Promise<PickerThemeSnapshot | null> {
-  if (themeSnapshotCache !== null) return themeSnapshotCache;
-  try {
-    const raw = await fs.readFile(THEME_SNAPSHOT_FILE, 'utf-8');
-    return sanitizeThemeSnapshot(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 校验选择器显示偏好快照（来源可能是快照文件，可能被手改/损坏）：
- * 任一字段非法则整体丢弃（返回 null，不注入）——快照由本应用 GUI
- * 写入，损坏意味着不该信任。iconSize 钳制到 [16, 128]。
- * 立即同步组：视图模式/图标大小/隐藏文件/实心图标/跑马灯 +
- * 分类/排序（文件区个性化，随主窗口立即同步，见 同步规则.md）。
- */
-function sanitizePickerViewPrefs(input: unknown): PickerViewPrefs | null {
-  const it = (input ?? {}) as Record<string, unknown>;
-  if (typeof it.viewMode !== 'string' || (it.viewMode !== 'grid' && it.viewMode !== 'list')) return null;
-  if (typeof it.iconSize !== 'number' || !Number.isFinite(it.iconSize)) return null;
-  if (typeof it.showHiddenFiles !== 'boolean') return null;
-  if (typeof it.filledIcons !== 'boolean') return null;
-  if (typeof it.marqueeEnabled !== 'boolean') return null;
-  if (typeof it.sortBy !== 'string' || !['name', 'size', 'date'].includes(it.sortBy)) return null;
-  if (typeof it.sortOrder !== 'string' || (it.sortOrder !== 'asc' && it.sortOrder !== 'desc')) return null;
-  if (typeof it.groupingEnabled !== 'boolean') return null;
-  // 可选向后兼容旧快照：控件组折叠状态缺省视为展开
-  if (it.sortControlsCollapsed !== undefined && typeof it.sortControlsCollapsed !== 'boolean') return null;
-  // 可选向后兼容旧快照：地址栏按钮自动收缩缺省关闭
-  if (it.sortControlsAutoCollapse !== undefined && typeof it.sortControlsAutoCollapse !== 'boolean') return null;
-  return {
-    viewMode: it.viewMode as PickerViewPrefs['viewMode'],
-    iconSize: Math.min(128, Math.max(16, Math.round(it.iconSize))),
-    showHiddenFiles: it.showHiddenFiles,
-    filledIcons: it.filledIcons,
-    marqueeEnabled: it.marqueeEnabled,
-    sortBy: it.sortBy as PickerViewPrefs['sortBy'],
-    sortOrder: it.sortOrder as PickerViewPrefs['sortOrder'],
-    groupingEnabled: it.groupingEnabled,
-    sortControlsCollapsed: it.sortControlsCollapsed ?? false,
-    sortControlsAutoCollapse: it.sortControlsAutoCollapse ?? false,
-  };
-}
-
-/**
- * 读取选择器显示偏好快照（服务模式选择器窗口注入用）：
- * - GUI 模式下缓存由 `app:set-picker-view-prefs` 保持最新，命中缓存直接返回；
- * - 服务模式下缓存恒为 null，**每次调用现读文件**——GUI 改动
- *   视图模式后常驻进程下次弹选择器立即看到，无需重启。
- *   读取失败/文件不存在时返回 null（不注入，前端回退 localStorage 默认）。
- */
-async function loadPickerViewPrefsSnapshot(): Promise<PickerViewPrefs | null> {
-  if (pickerViewPrefsSnapshotCache !== null) return pickerViewPrefsSnapshotCache;
-  try {
-    const raw = await fs.readFile(PICKER_PREFS_SNAPSHOT_FILE, 'utf-8');
-    return sanitizePickerViewPrefs(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 快照文件实时监听（仅服务模式）：GUI 改动固定项/选择器偏好后，
- * 常驻进程经 fs.watch（inotify，目录级——GUI 是 tmp+rename 原子写，
- * 文件级 watch 在 rename 后失联）监听到变化，**按内容对比过滤**后
- * 立即广播到所有打开中的选择器/保存器窗口——实时继承，不再只在
- * 创建时读取一次。GUI userData 目录里 LevelDB 等文件会频繁触发
- * watcher，内容不变则不广播（两文件各只有几百字节，毫秒级）。
- * 独立生命周期：不受 window-all-closed 的 stopAllWatching 影响
- * （服务模式窗口全关后进程常驻，监听必须存活），退出时停止。
- */
-let snapshotWatcher: FSWatcher | null = null;
-let snapshotWatchTimer: ReturnType<typeof setTimeout> | null = null;
-/** 上次广播的原始内容（按内容对比，避免 LevelDB 噪声引发无意义广播） */
-let lastPinnedSnapshotRaw: string | null = null;
-let lastPrefsSnapshotRaw: string | null = null;
-let lastThemeSnapshotRaw: string | null = null;
-let lastSettingsSnapshotRaw: string | null = null;
-
-function startSnapshotWatcher(): void {
-  if (snapshotWatcher) return;
-  const broadcast = async () => {
-    try {
-      const [pinnedRaw, prefsRaw, themeRaw, settingsRaw] = await Promise.all([
-        fs.readFile(PINNED_SNAPSHOT_FILE, 'utf-8').catch(() => null),
-        fs.readFile(PICKER_PREFS_SNAPSHOT_FILE, 'utf-8').catch(() => null),
-        fs.readFile(THEME_SNAPSHOT_FILE, 'utf-8').catch(() => null),
-        fs.readFile(PICKER_SETTINGS_SNAPSHOT_FILE, 'utf-8').catch(() => null),
-      ]);
-      if (pinnedRaw !== null && pinnedRaw !== lastPinnedSnapshotRaw) {
-        lastPinnedSnapshotRaw = pinnedRaw;
-        const dirs = sanitizePinnedDirs(JSON.parse(pinnedRaw));
-        for (const win of getWindows()) {
-          if (!win.isDestroyed()) win.webContents.send('picker:pinned-dirs-changed', dirs);
-        }
-      }
-      if (prefsRaw !== null && prefsRaw !== lastPrefsSnapshotRaw) {
-        lastPrefsSnapshotRaw = prefsRaw;
-        const prefs = sanitizePickerViewPrefs(JSON.parse(prefsRaw));
-        for (const win of getWindows()) {
-          if (!win.isDestroyed()) win.webContents.send('picker:view-prefs-changed', prefs);
-        }
-      }
-      if (themeRaw !== null && themeRaw !== lastThemeSnapshotRaw) {
-        lastThemeSnapshotRaw = themeRaw;
-        const theme = sanitizeThemeSnapshot(JSON.parse(themeRaw));
-        for (const win of getWindows()) {
-          if (!win.isDestroyed()) win.webContents.send('picker:theme-changed', theme);
-        }
-      }
-      if (settingsRaw !== null && settingsRaw !== lastSettingsSnapshotRaw) {
-        lastSettingsSnapshotRaw = settingsRaw;
-        const settings = sanitizePickerSettings(JSON.parse(settingsRaw));
-        for (const win of getWindows()) {
-          if (!win.isDestroyed()) win.webContents.send('picker:settings-changed', settings);
-        }
-      }
-    } catch {
-      /* 瞬时读失败/解析失败：保持现状，等下一次事件 */
-    }
-  };
-  try {
-    // 目录可能尚不存在（GUI 从未运行）：先建目录再 watch
-    fs.mkdir(LEGACY_USER_DATA_DIR, { recursive: true })
-      .then(() => {
-        snapshotWatcher = watch(LEGACY_USER_DATA_DIR, () => {
-          if (snapshotWatchTimer) clearTimeout(snapshotWatchTimer);
-          snapshotWatchTimer = setTimeout(() => {
-            snapshotWatchTimer = null;
-            void broadcast();
-          }, 300);
-        });
-        snapshotWatcher.on('error', () => {
-          snapshotWatcher?.close();
-          snapshotWatcher = null;
-          // 5s 后重试（GUI 重启/目录重建等场景恢复实时继承）
-          setTimeout(() => startSnapshotWatcher(), 5000);
-        });
-      })
-      .catch(() => { /* mkdir 失败：无实时继承，创建时读取仍兜底 */ });
-  } catch {
-    snapshotWatcher = null;
-  }
-}
-
-function stopSnapshotWatcher(): void {
-  if (snapshotWatchTimer) {
-    clearTimeout(snapshotWatchTimer);
-    snapshotWatchTimer = null;
-  }
-  snapshotWatcher?.close();
-  snapshotWatcher = null;
-}
-
-/**
- * 校验固定项数组（来源可能是 localStorage 快照文件，可能被手改/损坏）：
- * 只保留 name/path/isDir 合法且 path 为绝对路径的条目，超长截断。
- */
-function sanitizePinnedDirs(input: unknown): PinnedDirEntry[] {
-  if (!Array.isArray(input)) return [];
-  const result: PinnedDirEntry[] = [];
-  for (const item of input.slice(0, 100)) {
-    const it = (item ?? {}) as Record<string, unknown>;
-    // 对象投影条目（阴影投影，path = objects://…）、搜索 schema 条目
-    // （review 18 定案，path = search://…/objectsearch://…）与设置分类
-    // 条目（settings://…）不满足 '/' 前缀校验，被有意排除：选择器/
-    // 保存器固定区只导航真实目录，对象虚拟页、搜索虚拟 url 与设置页
-    // 在选择器无语义（Objects 入口本就仅主窗口；搜索固定条目同为导航
-    // 别名）。判定与渲染层共用同一语义（isSearchSchemaPath——见
-    // src/utils/searchSchema.ts，未来新增搜索 schema 无需改此处）。
-    if (typeof it.path !== 'string' || !it.path.startsWith('/')) continue;
-    const name =
-      typeof it.name === 'string' && it.name.trim()
-        ? it.name.trim().slice(0, 255)
-        : it.path.split('/').pop() || it.path;
-    result.push({ name, path: it.path, isDir: it.isDir === true });
-  }
-  return result;
-}
-
-/**
- * 读取固定项快照（服务模式选择器窗口注入用）：
- * - GUI 模式下缓存由 `app:set-pinned-dirs` 保持最新，命中缓存直接返回；
- * - 服务模式下缓存恒为 null（无渲染进程上报），**每次调用现读文件**——
- *   GUI 运行期间改动固定项，常驻进程下次弹选择器立即看到，无需重启。
- *   读取失败/文件不存在时退化为空数组（纯 JSON 读取，不碰 LevelDB）。
- */
-async function loadPinnedSnapshot(): Promise<PinnedDirEntry[]> {
-  if (pinnedSnapshotCache !== null) return pinnedSnapshotCache;
-  try {
-    const raw = await fs.readFile(PINNED_SNAPSHOT_FILE, 'utf-8');
-    return sanitizePinnedDirs(JSON.parse(raw));
-  } catch {
-    return [];
-  }
-}
-
 function getWindows(): BrowserWindow[] {
   return Array.from(windows);
+}
+
+/**
+ * 服务模式选择器建窗注入（v0 步 6d：配置是**唯一来源**）。
+ *
+ * 权威源是 `config.json` / `state.json`（与 GUI 共用），`derivePickerInjection`
+ * 负责映射成 `viewPrefs` / `theme` / `settings` / `pinnedDirs`：缺键回落
+ * schema 默认值；`fresh` 或字段尚未迁移时不注入（渲染层用自身默认值）。
+ *
+ * @returns 待合并进 `pickerConfig` 的注入字段；一个都给不出时返回 `null`
+ */
+function loadServicePickerInjection(): Partial<PickerConfig> | null {
+  const fields = derivePickerInjection(configStore.snapshot(), configStore);
+  return Object.keys(fields).length > 0 ? fields : null;
+}
+
+/**
+ * 把配置派生出的选择器字段广播给所有窗口（服务模式实时跟随）。
+ *
+ * 服务模式没有 GUI 的 storage 事件通道，打开中的选择器/保存器靠这四路
+ * 广播跟随配置变化（`config/watcher.ts` 重载后调用）；字段缺失时发
+ * `null` / `[]`，渲染层据此回落自身默认值。
+ */
+function broadcastPickerConfig(): void {
+  const fields = derivePickerInjection(configStore.snapshot(), configStore);
+  for (const win of getWindows()) {
+    if (win.isDestroyed()) continue;
+    win.webContents.send('picker:pinned-dirs-changed', fields.pinnedDirs ?? []);
+    win.webContents.send('picker:view-prefs-changed', fields.viewPrefs ?? null);
+    win.webContents.send('picker:theme-changed', fields.theme ?? null);
+    win.webContents.send('picker:settings-changed', fields.settings ?? null);
+  }
 }
 
 /**
@@ -441,27 +154,19 @@ async function createWindow(
     startupSelect?: { fileName: string; openProperties?: boolean };
   } = {},
 ): Promise<BrowserWindow> {
+  // 新窗口的配置快照在 preload 里**同步**取，必须先把 200 ms 合并队列里
+  // 待写的设置落盘——否则「关掉设置立刻打开选择器」会拿到落后一拍的值
+  // （e2e 50/54 的 GUI 模式回落即此场景）。flush 是同步实现，代价一次 fsync。
+  flushConfigWrites();
   const isPicker = options.picker === true;
   // 服务模式选择器：userData 隔离读不到 GUI 的 localStorage（侧边栏
-  // 固定项、视图模式、主题等），主进程从 GUI userData 的快照文件补齐注入。
+  // 固定项、视图模式、主题等）。配置存储 v0 步 6c 起**配置优先**，
+  // 配置还不可用（fresh / 设置尚未迁移）才回落 4 份快照文件（双读一期）。
   // GUI 模式不做注入——选择器窗口与主窗口共享 session，FilePicker 直接
   // 读 localStorage（含 storage 事件实时同步），行为保持不变。
   if (isPicker && options.pickerConfig && SERVICE_ONLY_MODE) {
-    const [pinned, viewPrefs, theme, settings] = await Promise.all([
-      loadPinnedSnapshot(),
-      loadPickerViewPrefsSnapshot(),
-      loadThemeSnapshot(),
-      loadPickerSettingsSnapshot(),
-    ]);
-    if (pinned.length > 0 || viewPrefs || theme || settings) {
-      options.pickerConfig = {
-        ...options.pickerConfig,
-        ...(pinned.length > 0 ? { pinnedDirs: pinned } : {}),
-        ...(viewPrefs ? { viewPrefs } : {}),
-        ...(theme ? { theme } : {}),
-        ...(settings ? { settings } : {}),
-      };
-    }
+    const injection = loadServicePickerInjection();
+    if (injection) options.pickerConfig = { ...options.pickerConfig, ...injection };
   }
   const win = new BrowserWindow({
     width: isPicker ? 900 : 1200,
@@ -755,6 +460,276 @@ ipcMain.handle('theme:get-css', async (_event, customPath?: unknown) => {
   }
 });
 
+// ── 配置存储（v0 步 2–4：读已接管，写仍在渲染层 localStorage）──
+// 步 2 只把「主进程读配置」这条链路接上；步 3 起渲染层用它做首帧同步读，
+// 步 4 起 hook 也改读配置并订阅 `config:changed`。写入 IPC 已就绪，但渲染层
+// 的 setter 仍写 localStorage——切换在步 5（含一次性迁移与写合并）。
+
+/**
+ * 配置目录：`$XDG_CONFIG_HOME/HoshinekoFM`，缺省 `~/.config/HoshinekoFM`。
+ *
+ * GUI 与服务模式**共用**这一份；服务模式只读（`config:migrate` 返回
+ * `READ_ONLY`），因此不受 userData 隔离影响。按 XDG 规范，`XDG_CONFIG_HOME`
+ * 只接受绝对路径——相对路径忽略并回落到 `~/.config`。
+ */
+const CONFIG_DIR = path.join(
+  process.env.XDG_CONFIG_HOME && path.isAbsolute(process.env.XDG_CONFIG_HOME)
+    ? process.env.XDG_CONFIG_HOME
+    : path.join(os.homedir(), '.config'),
+  'HoshinekoFM',
+);
+
+/** 主进程侧配置存储（懒加载：首次访问才读盘，只读不会创建目录） */
+const configStore = createConfigStore({ dir: CONFIG_DIR });
+
+// ── 服务模式的配置监听（v0 步 6a）──────────────────────────────────────────
+// 服务模式（--portal / --filemanager1）是只读观察者：GUI 写配置后它必须跟上，
+// 但它绝不能写盘（不能修复、不能回写备份）。`configStore.reloadIfChanged()`
+// 就是为此设计的只读重载；监听实现（目录/父目录双监听、原子写合并）在
+// `electron/config/watcher.ts`。本步只维护内存态，消费方（picker allowlist
+// 下发）在 6b/6c 接入。
+
+/** 配置目录监听句柄（服务模式；GUI 模式为 null） */
+let configWatcher: ConfigWatcherHandle | null = null;
+
+/** 启动服务模式配置监听（幂等） */
+function startConfigWatcher(): void {
+  if (configWatcher) return;
+  configWatcher = startConfigWatch({
+    dir: CONFIG_DIR,
+    onChange: () => {
+      try {
+        const changed = configStore.reloadIfChanged();
+        if (!changed) return;
+        if (DEBUG_LOG) console.log('[config] 服务模式检测到配置变化，已重载内存态');
+        // 打开中的选择器/保存器实时跟随（步 6d：快照广播链已删除，
+        // 配置监听是服务模式唯一的实时通道）
+        broadcastPickerConfig();
+      } catch (error) {
+        console.error('[config] 服务模式重载配置失败：', error);
+      }
+    },
+  });
+}
+
+/** 停止配置监听（退出用；常驻进程生命周期与快照监听一致） */
+function stopConfigWatcher(): void {
+  configWatcher?.stop();
+  configWatcher = null;
+}
+
+/**
+ * 启动快照（**同步** IPC）：preload 顶层调用一次，结果挂到
+ * `window.electron.configSnapshot`，供步 3 的 `syncGet()` 使用。
+ *
+ * 为什么必须同步：`settings.uiScale` 要在 React 首帧前生效（改异步会让
+ * AutoSizer 初始测量为 0、文件列表不出行），`settings.locale` 要在 i18n
+ * 模块求值时可用。窗口总在 `app.whenReady()` 之后创建，此时 store 已能加载。
+ *
+ * 服务模式返回**白名单子集**（`restricted: true`）：picker 只该看到画界面
+ * 需要的 16 个键，其余个性化设置一律不下发（见 `config/pickerAllowlist.ts`）。
+ * **绝不下发全量 values。**
+ */
+ipcMain.on('config:snapshot', (event) => {
+  try {
+    if (SERVICE_ONLY_MODE) {
+      event.returnValue = {
+        status: 'fresh',
+        revision: 0,
+        values: buildPickerConfigValues(configStore),
+        restricted: true,
+      };
+      return;
+    }
+    const snap = configStore.snapshot();
+    // 把 200 ms 合并队列里还没落盘的写合并进快照：新窗口的 preload 用快照当
+    // 首帧数据，「刚改完设置立刻打开选择器」不能拿到落后一拍的值。
+    event.returnValue = Object.keys(pendingConfigPatch).length === 0
+      ? snap
+      : { ...snap, values: Object.freeze({ ...snap.values, ...pendingConfigPatch }) };
+  } catch (error) {
+    // 配置读失败不能把窗口拖成白屏：回落空快照，渲染层用 schema 默认值
+    console.error('[config] 读取启动快照失败：', error);
+    event.returnValue = { status: 'fresh', revision: 0, values: {}, restricted: false };
+  }
+});
+
+/** 诊断信息（不含配置值；服务模式也可读，便于排查） */
+ipcMain.handle('config:diagnostics', () => configStore.diagnostics());
+
+/**
+ * 首次升级迁移：把旧 localStorage 里实际存在的键交给主进程落盘。
+ *
+ * 服务模式直接拒绝（唯一写者是 GUI）；`config.json` 已存在时 store 返回
+ * `ALREADY_MIGRATED`，**绝不用旧值覆盖新配置**。
+ */
+ipcMain.handle('config:migrate', (_event, legacy: unknown): ConfigSetResult => {
+  if (SERVICE_ONLY_MODE) return { ok: false, code: 'READ_ONLY' };
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+    return { ok: false, code: 'INVALID_PAYLOAD' };
+  }
+  return configStore.migrate(legacy as Record<string, unknown>);
+});
+
+/**
+ * 同步迁移（**preload 顶层、取快照之前**调用）。
+ *
+ * 为什么必须同步：渲染层首帧读的是 preload 拿到的快照。若迁移晚一步完成，
+ * 快照里就没有刚迁移的键，hook 会先按默认值渲染并**写回**，把用户的旧设置
+ * 覆盖掉（快照是静态的，不会自愈）。
+ *
+ * 放在 preload 而不是渲染层模块求值：每个新窗口（含选择器）建窗时都会先
+ * 补齐一次，保证「配置已创建但旧存储还有没迁移的键」的窗口也能读到旧值。
+ * `migrate` 只补缺失键，重复调用是廉价的（settings 文件存在即返回）。
+ */
+ipcMain.on('config:migrate-sync', (event, legacy: unknown) => {
+  if (SERVICE_ONLY_MODE) {
+    event.returnValue = { ok: false, code: 'READ_ONLY' };
+    return;
+  }
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+    event.returnValue = { ok: false, code: 'INVALID_PAYLOAD' };
+    return;
+  }
+  try {
+    event.returnValue = configStore.migrate(legacy as Record<string, unknown>);
+  } catch (error) {
+    console.error('[config] 同步迁移失败：', error);
+    event.returnValue = { ok: false, code: 'WRITE_FAILED', message: String(error) };
+  }
+});
+
+/**
+ * 把一次成功写入按**单键**广播给所有窗口（含选择器窗口）。
+ *
+ * 为什么按单键而不是整份快照：渲染层的消费方是 `useLocalStorage`（每个
+ * 实例只关心自己那个键），整份广播会让 60 多个 hook 全部重新渲染。载荷里
+ * 带 `revision`，订阅方可用它丢弃乱序的旧消息。
+ *
+ * @param change - 单键变更载荷（`removed: true` 表示恢复默认删除了该键）
+ */
+function broadcastConfigChange(change: ConfigChange): void {
+  for (const win of getWindows()) {
+    if (win.isDestroyed()) continue;
+    win.webContents.send('config:changed', change);
+  }
+}
+
+/** 配置写入合并窗口（ms）：一次拖动/连续开关只落盘一次 */
+const CONFIG_WRITE_MERGE_MS = 200;
+
+/** 待落盘的键值（同键后写覆盖前写） */
+let pendingConfigPatch: Record<string, unknown> = {};
+/** 等待本次落盘结果的 IPC 调用方 */
+let pendingConfigResolvers: Array<(result: ConfigSetResult) => void> = [];
+/** 合并定时器（null = 没有待落盘内容） */
+let configFlushTimer: NodeJS.Timeout | null = null;
+
+/**
+ * 立即把待写内容落盘并广播。
+ *
+ * 同步实现：`configStore.set` 是同步的（临时文件 + fsync + rename），
+ * 因此退出前的 flush 也能在 `before-quit` 里跑完。
+ *
+ * @returns 本次落盘结果
+ */
+function flushConfigWrites(): ConfigSetResult {
+  if (configFlushTimer) {
+    clearTimeout(configFlushTimer);
+    configFlushTimer = null;
+  }
+  const patch = pendingConfigPatch;
+  const resolvers = pendingConfigResolvers;
+  pendingConfigPatch = {};
+  pendingConfigResolvers = [];
+
+  if (Object.keys(patch).length === 0) {
+    const idle: ConfigSetResult = { ok: true, revision: configStore.snapshot().revision };
+    for (const resolve of resolvers) resolve(idle);
+    return idle;
+  }
+
+  const result = configStore.set(patch);
+  if (result.ok) {
+    // 写入值已过 schema 校验；广播前深拷贝，避免与 store 内部状态共享引用
+    //（广播跨进程会结构化克隆，但同进程的 e2e harness 不会）
+    for (const [key, value] of Object.entries(patch)) {
+      broadcastConfigChange({ key, value: structuredClone(value), revision: result.revision });
+    }
+  }
+  for (const resolve of resolvers) resolve(result);
+  return result;
+}
+
+/**
+ * 配置写入（唯一写入口）。
+ *
+ * 渲染层的 `useLocalStorage` 在 v0 步 5 起改走这里。v0 步 6e 起 GUI 模式
+ * **不再写旧 localStorage**（影子副本已退休）；旧存储只服务模式 / 浏览器
+ * 开发态 / 迁移失败的写入，读取也只在配置未接管时（`fresh`）才回落它。
+ *
+ * 无 `expectedRevision` 的写入进 200 ms 合并队列（拖动改宽度、连续开关这种
+ * 高频场景只落盘一次）；带 CAS 的写入立即执行，避免版本语义被合并推迟。
+ * 退出前由 `before-quit` 调 `flushConfigWrites()` 兜底，不丢最后一次改动。
+ *
+ * 服务模式拒绝写：picker 的偏好是会话级覆盖，不落盘（见设计稿 §六）。
+ *
+ * @param patch - 键值对批次（可跨 `config.json` / `state.json`）
+ * @param expectedRevision - 可选 CAS：与当前修订号不符时返回 `REVISION_CONFLICT`
+ * @returns 写入结果；成功时会向所有窗口广播 `config:changed`
+ */
+ipcMain.handle('config:set', (_event, patch: unknown, expectedRevision?: unknown): ConfigSetResult | Promise<ConfigSetResult> => {
+  if (SERVICE_ONLY_MODE) return { ok: false, code: 'READ_ONLY' };
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ok: false, code: 'INVALID_PAYLOAD' };
+  }
+  const expected = typeof expectedRevision === 'number' ? expectedRevision : undefined;
+  if (expected !== undefined) {
+    // CAS：先落盘未决写入，保证比较的是磁盘上的最新修订号
+    flushConfigWrites();
+    const result = configStore.set(patch as Record<string, unknown>, expected);
+    if (result.ok) {
+      for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
+        broadcastConfigChange({ key, value: structuredClone(value), revision: result.revision });
+      }
+    }
+    return result;
+  }
+
+  Object.assign(pendingConfigPatch, patch);
+  return new Promise<ConfigSetResult>((resolve) => {
+    pendingConfigResolvers.push(resolve);
+    if (!configFlushTimer) {
+      configFlushTimer = setTimeout(flushConfigWrites, CONFIG_WRITE_MERGE_MS);
+    }
+  });
+});
+
+/**
+ * 恢复默认设置：删除所有 `part: 'settings'` 的键（**删键而非写默认值**）。
+ *
+ * 为什么删：稀疏存储里「缺键」才表示「用户从未改过」——写入默认值会让
+ * 配置文件里塞满默认值，还会把「语言跟随系统」变成「显式 auto」。
+ * 文件保留（写空 values），状态仍是 `ok`，旧 localStorage 不会重新获得
+ * 读取优先权。
+ *
+ * 只广播**确实删除过**的键，避免 38 条无意义消息；订阅方收到 `removed`
+ * 后回落到自己声明的默认值。
+ */
+ipcMain.handle('config:reset-settings', (): ConfigSetResult => {
+  if (SERVICE_ONLY_MODE) return { ok: false, code: 'READ_ONLY' };
+  flushConfigWrites();
+  const keys = Object.keys(CONFIG_KEYS).filter((key) => CONFIG_KEYS[key as ConfigKey].part === 'settings');
+  const present = keys.filter((key) => configStore.has(key));
+  const result = configStore.unset(keys);
+  if (result.ok) {
+    for (const key of present) {
+      broadcastConfigChange({ key, removed: true, revision: result.revision });
+    }
+  }
+  return result;
+});
+
 /**
  * 构造启动器条目环境（真实路径）：桌面目录经 Electron XDG 解析
  * （中文「桌面」等本地化目录可用），菜单目录走 XDG_DATA_HOME，
@@ -913,68 +888,6 @@ ipcMain.handle('picker:get-config', (event) => {
   return win ? (pickerConfigByWindow.get(win) ?? null) : null;
 });
 
-// GUI 渲染进程上报侧边栏固定项：更新内存缓存 + 原子落盘快照
-// （tmp + rename，防半写），供服务模式常驻进程的选择器窗口读取。
-ipcMain.handle('app:set-pinned-dirs', async (_event, input: unknown) => {
-  const dirs = sanitizePinnedDirs(input);
-  pinnedSnapshotCache = dirs;
-  const tmp = `${PINNED_SNAPSHOT_FILE}.tmp`;
-  try {
-    await fs.mkdir(LEGACY_USER_DATA_DIR, { recursive: true });
-    await fs.writeFile(tmp, JSON.stringify(dirs), 'utf-8');
-    await fs.rename(tmp, PINNED_SNAPSHOT_FILE);
-  } catch {
-    await fs.rm(tmp, { force: true }).catch(() => { });
-  }
-});
-
-// GUI 渲染进程上报选择器显示偏好（视图模式等）：更新内存缓存 +
-// 原子落盘快照，供服务模式常驻进程的选择器/保存器窗口注入。
-ipcMain.handle('app:set-picker-view-prefs', async (_event, input: unknown) => {
-  const prefs = sanitizePickerViewPrefs(input);
-  pickerViewPrefsSnapshotCache = prefs;
-  const tmp = `${PICKER_PREFS_SNAPSHOT_FILE}.tmp`;
-  try {
-    await fs.mkdir(LEGACY_USER_DATA_DIR, { recursive: true });
-    await fs.writeFile(tmp, JSON.stringify(prefs ?? {}), 'utf-8');
-    await fs.rename(tmp, PICKER_PREFS_SNAPSHOT_FILE);
-  } catch {
-    await fs.rm(tmp, { force: true }).catch(() => { });
-  }
-});
-
-// GUI 渲染进程上报主题快照（settings.theme 颜色配置 + settings.darkMode
-// 明暗）：更新内存缓存 + 原子落盘快照，供服务模式常驻进程的选择器/
-// 保存器窗口注入（userData 隔离读不到 GUI 的 localStorage）。
-ipcMain.handle('app:set-theme-snapshot', async (_event, input: unknown) => {
-  const theme = sanitizeThemeSnapshot(input);
-  themeSnapshotCache = theme;
-  const tmp = `${THEME_SNAPSHOT_FILE}.tmp`;
-  try {
-    await fs.mkdir(LEGACY_USER_DATA_DIR, { recursive: true });
-    await fs.writeFile(tmp, JSON.stringify(theme ?? {}), 'utf-8');
-    await fs.rename(tmp, THEME_SNAPSHOT_FILE);
-  } catch {
-    await fs.rm(tmp, { force: true }).catch(() => { });
-  }
-});
-
-// GUI 渲染进程上报选择器设置快照（确认时同步组，如搜索分类）：
-// 设置对话框按下确定/退出时调用，更新内存缓存 + 原子落盘快照，
-// 供服务模式常驻进程的选择器/保存器窗口注入（见 同步规则.md）。
-ipcMain.handle('app:set-picker-settings', async (_event, input: unknown) => {
-  const settings = sanitizePickerSettings(input);
-  pickerSettingsSnapshotCache = settings;
-  const tmp = `${PICKER_SETTINGS_SNAPSHOT_FILE}.tmp`;
-  try {
-    await fs.mkdir(LEGACY_USER_DATA_DIR, { recursive: true });
-    await fs.writeFile(tmp, JSON.stringify(settings ?? {}), 'utf-8');
-    await fs.rename(tmp, PICKER_SETTINGS_SNAPSHOT_FILE);
-  } catch {
-    await fs.rm(tmp, { force: true }).catch(() => { });
-  }
-});
-
 // ── D-Bus 服务后端注册（可重复调用：会话总线重启后重新注册恢复）──
 
 /** 后端注册工厂：portal 选择器窗口 + FileManager1 导航窗口（与 e2e
@@ -1016,9 +929,9 @@ const handleBackendsResult = ({ portal, fileManager1 }: { portal: boolean; fileM
       console.error('[backend] 服务模式后端注册失败，进程退出（exit 1）');
       app.exit(1);
     }
-    // 实时继承：监听 GUI userData 下的快照文件变化，广播到
-    // 打开中的选择器/保存器窗口（见 startSnapshotWatcher 注释）
-    startSnapshotWatcher();
+    // 配置存储 v0 步 6a/6d：GUI 写 config.json / state.json 后只读重载内存态，
+    // 并把派生的选择器字段广播给打开中的窗口（服务模式没有 storage 事件）
+    startConfigWatcher();
   } else {
     // GUI 模式：后端名被占用（旧版常驻/僵尸占名）时启动冲突探测，
     // 渲染进程经 system:get-backend-conflicts 取报告提示用户
@@ -1309,11 +1222,18 @@ app.on('before-quit', (event) => {
   storageFlushDone = true;
   // 清理系统明暗监听子进程（gsettings monitor）与定时器
   stopColorSchemeWatcher();
-  // 清理快照文件实时监听（服务模式）
-  stopSnapshotWatcher();
+  // 清理配置目录监听（服务模式，v0 步 6a/6d）
+  stopConfigWatcher();
   // review 25：显式终止特权助手（pkexec 常驻进程）——管道 EOF 自然退出
   // 的兜底之外的双保险，确保应用关闭后不残留 root 特权进程
   killAllPrivilegedHelpers();
+  // 先把 200 ms 合并队列里未落盘的配置写掉（同步实现，能在这里跑完）；
+  // 否则「改完设置立刻关窗」会丢掉最后一次改动
+  try {
+    flushConfigWrites();
+  } catch (error) {
+    console.error('[config] 退出前落盘失败：', error);
+  }
   // flushStorageData 同步把未落盘的 DOM Storage 写盘（void API，无 Promise）
   for (const win of windows) {
     if (!win.isDestroyed()) win.webContents.session.flushStorageData();

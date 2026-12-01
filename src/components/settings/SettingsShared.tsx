@@ -1,8 +1,8 @@
 import React, { useEffect, useRef } from 'react';
 import type { MdSwitch as MdSwitchElement } from '@material/web/switch/switch.js';
-import { Icon } from '../Icon';
-import { Button } from '../Button';
-import { Checkbox, OutlinedSelect, SelectOption, Switch } from '../md';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
+import { Checkbox, OutlinedSelect, SelectOption, Switch } from '@akiharahoshina/hoshineko-explorer-ui/md';
 import { t } from '../../i18n';
 
 /**

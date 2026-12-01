@@ -3,7 +3,7 @@
  * - 预览区存在：列表模式 3 条目（隐藏 .example.txt 默认显示）+ 3 分组头
  *   （分组默认开）+ png 缩略图为 .svg 资源（src/icon.svg）；
  * - **立即生效**（页面无草稿语义）：显示隐藏文件关闭 → 隐藏条目消失
- *   且 localStorage 即刻落盘；视图模式切换网格；图标大小滑条 → 图标
+ *   且配置即刻落盘；视图模式切换网格；图标大小滑条 → 图标
  *   尺寸变化；实心图标 → md-icon filled 属性；滚动文本 → marquee-container
  *   出现——预览与持久化同步变化；
  * - 分组关闭（顶栏按钮）→ 回设置页无分组头；
@@ -110,7 +110,6 @@ const marqueeCountExpr = `document.querySelectorAll('.settings-preview .marquee-
 
     // ── 展开/收起预览开关（状态持久化 settings.previewCollapsed，
     //   默认展开；离开再回保持） ──
-    const previewKeyExpr = `localStorage.getItem('settings.previewCollapsed')`;
     await h.js(win, `(() => {
       const t = document.querySelector('.settings-preview-toggle');
       if (!t) return false;
@@ -118,7 +117,7 @@ const marqueeCountExpr = `document.querySelectorAll('.settings-preview .marquee-
       return true;
     })()`, true);
     await h.waitFor(win, `!document.querySelector('.settings-preview-body')`);
-    await h.waitFor(win, `${previewKeyExpr} === 'true'`, 5000);
+    await h.waitForConfig('settings.previewCollapsed', true);
     h.assert.ok((await h.js(win, `!!document.querySelector('.settings-preview-toggle')`)).value, '收起后开关应仍在（固定区只剩开关细条）');
     // 离开（仪表盘）再回：收起状态持久化保持
     await h.clickPlace(win, 'dashboard');
@@ -134,23 +133,23 @@ const marqueeCountExpr = `document.querySelectorAll('.settings-preview .marquee-
       return true;
     })()`, true);
     await h.waitFor(win, `!!document.querySelector('.settings-preview-body')`);
-    await h.waitFor(win, `${previewKeyExpr} === 'false'`, 5000);
+    await h.waitForConfig('settings.previewCollapsed', false);
     h.assert.strictEqual((await h.js(win, previewCountExpr)).value, 3, '重新展开后预览应恢复 3 条目');
 
-    // ── 立即生效联动（页面无草稿语义：持久化键同步变化） ──
-    // 显示隐藏文件关闭 → .example.txt 消失 + localStorage 落盘
+    // ── 立即生效联动（页面无草稿语义：配置同步变化） ──
+    // 显示隐藏文件关闭 → .example.txt 消失 + 配置落盘
     await clickRowSwitch(/显示隐藏文件|Show hidden files/);
     await h.waitFor(win, `${previewCountExpr} === 2`);
     h.assert.ok(!(await h.js(win, hasNameExpr('.example.txt'))).value, '关闭显示隐藏文件后隐藏条目应消失');
-    await h.waitFor(win, `localStorage.getItem('settings.showHiddenFiles') === 'false'`, 5000);
+    await h.waitForConfig('settings.showHiddenFiles', false);
     // 实心图标 → filled 属性
     await clickRowSwitch(/实心图标|Filled icons/);
     await h.waitFor(win, `${filledAttrExpr} === true`);
-    await h.waitFor(win, `localStorage.getItem('settings.filledIcons') === 'true'`, 5000);
+    await h.waitForConfig('settings.filledIcons', true);
     // 滚动文本 → 跑马灯容器出现
     await clickRowSwitch(/滚动文本|Marquee text/);
     await h.waitFor(win, `${marqueeCountExpr} >= 3`);
-    await h.waitFor(win, `localStorage.getItem('settings.marqueeEnabled') === 'true'`, 5000);
+    await h.waitForConfig('settings.marqueeEnabled', true);
     // 视图模式 → 网格（预览 3 列 + 数据属性切换）
     await h.js(
       win,
@@ -164,7 +163,7 @@ const marqueeCountExpr = `document.querySelectorAll('.settings-preview .marquee-
       true,
     );
     await h.waitFor(win, `${previewModeExpr} === 'grid'`);
-    await h.waitFor(win, `localStorage.getItem('settings.viewMode') === '"grid"'`, 5000);
+    await h.waitForConfig('settings.viewMode', 'grid');
     // 图标大小 → 96px（review 29 #3：松手生效——change 事件才落盘）
     await h.js(
       win,
@@ -178,15 +177,21 @@ const marqueeCountExpr = `document.querySelectorAll('.settings-preview .marquee-
       true,
     );
     await h.waitFor(win, `${iconSizeExpr} === 96`);
-    await h.waitFor(win, `localStorage.getItem('settings.iconSize') === '96'`, 5000);
+    await h.waitForConfig('settings.iconSize', 96);
 
     // ── review 29 #1：吸顶后预览顶部贴地址栏（无裸条透出）──
     // 滚动容器滚过预览自然位置后，预览吸顶（top:0 = 滚动容器上沿），
     // 设置页顶栏 margin-bottom 已归 0 → 预览 top 与顶栏 bottom 间隙 ≤ 1px
+    // ⚠ 滚动量必须落在「已越过预览自然位置」但「仍在 .settings-section 内」的
+    // 区间：sticky 受包含块（.settings-section，本页约 768px 高）约束，
+    // 滚到该 section 末尾附近时预览会随内容一起移出视口（CSS 正常行为）。
+    // 原先写死 600 正好压在这个边界上（section 底 - 预览高），图标放大到
+    // 96px 后边界前移 20 余 px → 稳定失败。300 既已越过自然位置（预览在
+    // 滚动前距容器上沿约 107px），又留足余量。
     const stickInfo = await h.js(win, `(() => {
       const sc = document.querySelector('.settings-page-scroll');
       if (!sc) return null;
-      sc.scrollTop = 600;
+      sc.scrollTop = 300;
       return true;
     })()`, true);
     await h.sleep(300);
@@ -196,9 +201,19 @@ const marqueeCountExpr = `document.querySelectorAll('.settings-preview .marquee-
       if (!sc || !p) return null;
       const scTop = sc.getBoundingClientRect().top;
       const pTop = p.getBoundingClientRect().top;
-      return { gap: Math.round(pTop - scTop), sticky: pTop >= scTop - 1 && pTop <= scTop + 1 };
+      return {
+        gap: Math.round(pTop - scTop),
+        sticky: pTop >= scTop - 1 && pTop <= scTop + 1,
+        scrollTop: Math.round(sc.scrollTop),
+        scrollHeight: sc.scrollHeight,
+        clientHeight: sc.clientHeight,
+        previewNaturalTop: Math.round(p.offsetTop),
+      };
     })()`);
-    h.assert.ok(stickyGap.value?.sticky === true, '滚动后预览应吸顶（贴滚动容器上沿）');
+    h.assert.ok(
+      stickyGap.value?.sticky === true,
+      `滚动后预览应吸顶（贴滚动容器上沿），实际 ${JSON.stringify(stickyGap.value)}`,
+    );
     // review 29.3：挂顶时底部分割线着色（--stuck 类）、回顶后消失
     await h.waitFor(win, `!!document.querySelector('.settings-preview-fixed--stuck')`, 8000);
     const stuckBorder = await h.js(win, `getComputedStyle(document.querySelector('.settings-preview-fixed--stuck')).borderBottomColor`);
@@ -215,7 +230,7 @@ const marqueeCountExpr = `document.querySelectorAll('.settings-preview .marquee-
     await h.clickPlace(win, 'home');
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`, 8000);
     await h.clickEl(win, '[data-kb-zone="topbar-sort"] md-filled-icon-button');
-    await h.waitFor(win, `localStorage.getItem('settings.groupingEnabled') === 'false'`, 5000);
+    await h.waitForConfig('settings.groupingEnabled', false);
     await openFilesSettings();
     await h.waitFor(win, `${headerCountExpr} === 0`, 5000);
     h.assert.strictEqual((await h.js(win, previewCountExpr)).value, 2, '分组关闭且隐藏文件关闭应剩 2 条目');

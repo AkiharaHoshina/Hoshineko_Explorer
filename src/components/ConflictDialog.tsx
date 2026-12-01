@@ -1,8 +1,8 @@
 import React, { useState, useMemo } from 'react';
-import { Dialog } from './Dialog';
-import { Button } from './Button';
-import { Icon } from './Icon';
-import { Radio, OutlinedTextField } from './md';
+import { Dialog } from '@akiharahoshina/hoshineko-explorer-ui/dialog';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { Radio, OutlinedTextField } from '@akiharahoshina/hoshineko-explorer-ui/md';
 import {
   splitNameExt,
   generateSafeName,

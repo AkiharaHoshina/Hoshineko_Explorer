@@ -1,7 +1,7 @@
 import React from 'react';
-import { Icon } from './Icon';
-import { IconButton } from './IconButton';
-import { MarqueeText } from './MarqueeText';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { IconButton } from '@akiharahoshina/hoshineko-explorer-ui/icon-button';
+import { MarqueeText } from '@akiharahoshina/hoshineko-explorer-ui/marquee-text';
 import { t } from '../i18n';
 import type { AllDevice } from '../types/files';
 import { getDeviceIcon, getDeviceTitle, isExternalDevice } from '../utils/deviceUtils';

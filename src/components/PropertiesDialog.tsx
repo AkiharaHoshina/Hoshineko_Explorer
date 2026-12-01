@@ -1,7 +1,7 @@
 import React from 'react';
-import { Dialog } from './Dialog';
-import { Button } from './Button';
-import { Icon } from './Icon';
+import { Dialog } from '@akiharahoshina/hoshineko-explorer-ui/dialog';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
 import { PropertiesGrid } from './PropertiesGrid';
 import type { IFile } from '../types/files';
 import { t } from '../i18n';

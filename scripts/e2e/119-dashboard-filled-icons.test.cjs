@@ -28,11 +28,12 @@ const h = require('./harness.cjs');
       { name: 'sub', path: `${dir}/sub`, isDirectory: true, size: 0, mtime: new Date().toISOString() },
     ];
     const seed = async (filled) => {
-      await h.js(win, `
-        localStorage.setItem('settings.filledIcons', ${JSON.stringify(JSON.stringify(filled))});
-        localStorage.setItem('dashboard.pinned', ${JSON.stringify(JSON.stringify(pinned))});
-        localStorage.setItem('dashboard.recent', ${JSON.stringify(JSON.stringify(recent))});
-        location.reload(); true`);
+      h.setConfig({
+        'settings.filledIcons': filled,
+        'dashboard.pinned': pinned,
+        'dashboard.recent': recent,
+      });
+      win.webContents.reload();
       await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 15000 });
     };
 

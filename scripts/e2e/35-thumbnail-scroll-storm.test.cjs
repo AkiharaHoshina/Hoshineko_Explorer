@@ -218,9 +218,14 @@ const PNG_2X1_BASE64 =
     // 赋值驱动——与滚轮同走 scroll 事件/行挂载管线且确定。结束停在
     // 底部（最终视口 = 全新行，风暴后应发起新一轮请求）。
     const sweepCode = `(async () => {
-      const cont = document.querySelector('.file-list-container');
-      if (!cont) return { done: false };
-      const el = [...cont.querySelectorAll('div')].find((d) => d.scrollHeight > d.clientHeight + 50);
+      // 必须取**条目最近的滚动祖先**（真正的列表滚动容器）。
+      // 旧写法（cont.querySelectorAll('div').find(...)）会命中 DOM 顺序
+      // 第一个可滚动 div（可能是外层包装）：滚动事件不落在列表上 →
+      // 「滚动即重置请求定时器」失效，风暴期仍会发缩略图请求（e2e 35 flake）。
+      const item = document.querySelector('.file-list-item');
+      if (!item) return { done: false };
+      let el = item.parentElement;
+      while (el && !(el.scrollHeight > el.clientHeight + 50)) el = el.parentElement;
       if (!el) return { done: false };
       const max = el.scrollHeight - el.clientHeight;
       for (let i = 0; i <= 140; i++) {

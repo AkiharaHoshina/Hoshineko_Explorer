@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Dialog } from './Dialog';
-import { Button } from './Button';
-import { OutlinedTextField } from './md';
+import { Dialog } from '@akiharahoshina/hoshineko-explorer-ui/dialog';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
+import { OutlinedTextField } from '@akiharahoshina/hoshineko-explorer-ui/md';
 import { t } from '../i18n';
 import { isValidNewTabPath, normalizeNewTabPath, formatNewTabPath, expandNewTabPathTilde } from '../utils/newTabPath';
 import './NewTabPathDialog.css';

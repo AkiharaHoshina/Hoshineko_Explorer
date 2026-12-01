@@ -9,7 +9,7 @@
  * - 85c 批量操作：Ctrl 多选 → 批量条出现 → 批量 TERM（确认对话框 +
  *   记录型 handler）+ 批量 nice（先解锁）；
  * - 85d 根页搜索分组 + 关键词加亮（.object-search-group / mark）；
- * - 85e 类别排序：卡片拖拽换序 → DOM 序变化 + localStorage 落盘。
+ * - 85e 类别排序：卡片拖拽换序 → DOM 序变化 + 配置落盘。
  *
  * 假 list/read-object + 记录型 batch/auth handlers（removeHandler +
  * handle，不恢复）；假 pkexec/renice PATH 影子化同 83 手法。
@@ -503,10 +503,14 @@ exit 0
     })()`, true);
     await h.sleep(400);
     const afterIds = await h.js(win, `[...document.querySelectorAll('.object-class-card')].map((c) => { const t = c.textContent ?? ''; return /存储|Storage/.test(t) ? 'storage' : /进程|Process/.test(t) ? 'process' : /背光|Backlight/.test(t) ? 'backlight' : 'thermal'; })`);
-    const order = await h.js(win, `localStorage.getItem('settings.objectClassOrder')`);
     h.assert.ok(afterIds.value.indexOf('storage') > afterIds.value.indexOf('process'), `storage 应移到 process 之后（实际：${JSON.stringify(afterIds.value)}`);
-    const stored = JSON.parse(order.value ?? '[]');
-    h.assert.ok(Array.isArray(stored) && stored.indexOf('storage') > stored.indexOf('process'), `顺序应落盘（实际：${JSON.stringify(stored)}`);
+    const stored = await h.waitForConfigWhere(
+      'settings.objectClassOrder',
+      (v) => Array.isArray(v) && v.indexOf('storage') > v.indexOf('process'),
+      5000,
+      '类别顺序应落盘',
+    );
+    h.assert.ok(Array.isArray(stored), `顺序应落盘（实际：${JSON.stringify(stored)}）`);
   });
 
   const code = h.finish();

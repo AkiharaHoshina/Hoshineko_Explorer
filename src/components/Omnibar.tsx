@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Breadcrumbs } from "./Breadcrumbs";
-import { Icon } from "./Icon";
-import { IconButton } from "./IconButton";
-import { ContextMenu } from "./ContextMenu";
-import type { ContextMenuItem } from "./ContextMenu";
+import { Icon } from "@akiharahoshina/hoshineko-explorer-ui/icon";
+import { IconButton } from "@akiharahoshina/hoshineko-explorer-ui/icon-button";
+import { ContextMenu } from "@akiharahoshina/hoshineko-explorer-ui/context-menu";
+import type { ContextMenuItem } from "@akiharahoshina/hoshineko-explorer-ui/context-menu";
 import type { IFile } from "../types/files";
 import { useDrag } from "../contexts/DragContext";
 import { createAddressBarDropHandler } from "../utils/addressBarDrop";

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RowComponentProps } from "react-window";
 import type { IFile } from "../../types/files";
-import { Icon } from "../Icon";
-import { MarqueeText } from "../MarqueeText";
+import { Icon } from "@akiharahoshina/hoshineko-explorer-ui/icon";
+import { MarqueeText } from "@akiharahoshina/hoshineko-explorer-ui/marquee-text";
 import {
   type ListItem,
   getFileTitle,

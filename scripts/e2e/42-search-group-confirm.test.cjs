@@ -4,7 +4,7 @@
  * - 设置对话框内切换开关只改预览（搜索结果分组不变），点「确定」
  *  （应用并关闭）才生效；
  * - 生效且搜索页面打开时：右上角分类按钮强制高亮（filled 变体）且点击
- *   无效（分组开关 localStorage 不变）；退出搜索后恢复可点。
+ *   无效（配置里的分组开关不变）；退出搜索后恢复可点。
  */
 const h = require('./harness.cjs');
 
@@ -27,7 +27,7 @@ const h = require('./harness.cjs');
 
     // 先把分组开关（语义分组）关掉：用于区分「强制高亮」与「开关自身高亮」
     await h.clickEl(win, '[data-kb-zone="topbar-sort"] md-filled-icon-button, [data-kb-zone="topbar-sort"] md-icon-button');
-    await h.waitFor(win, `localStorage.getItem('settings.groupingEnabled') === 'false'`, 5000);
+    await h.waitForConfig('settings.groupingEnabled', false);
 
     // 搜索 'a'（默认 settings.searchGroupByDir=true）→ 结果按目录分组
     await h.searchViaOmnibar(win, 'a');
@@ -41,8 +41,8 @@ const h = require('./harness.cjs');
     // 强制态点击无效：分组开关不变
     await h.clickEl(win, '[data-kb-zone="topbar-sort"] md-filled-icon-button, [data-kb-zone="topbar-sort"] md-icon-button');
     await h.sleep(400);
-    const gStill = await h.js(win, `localStorage.getItem('settings.groupingEnabled')`);
-    h.assert.strictEqual(gStill.value, 'false', '强制态点击分组按钮不应改变分组开关');
+    const gStill = h.getConfig('settings.groupingEnabled');
+    h.assert.strictEqual(gStill, false, '强制态点击分组按钮不应改变分组开关');
 
     // ── review 26 设置页化：立即生效 ──
     const toggleSearchGroupSwitch = async (expect) => {
@@ -60,13 +60,13 @@ const h = require('./harness.cjs');
         })()`,
         true,
       );
-      // 立即生效：持久化键即刻变化
-      await h.waitFor(win, `localStorage.getItem('settings.searchGroupByDir') === ${JSON.stringify(expect)}`, 8000);
+      // 立即生效：配置即刻变化
+      await h.waitForConfig('settings.searchGroupByDir', expect, 8000);
     };
 
     // 切到设置页关掉搜索分类（立即生效——标签页离开搜索视图后须重新发起
     // 搜索验证结果形态）
-    await toggleSearchGroupSwitch('false');
+    await toggleSearchGroupSwitch(false);
     // 回文件页重新搜索：不再按目录分组（设置页上搜索被 toast 拒绝，
     // 须先导航回目录——地址栏编辑态输入目录路径）
     await h.clickEl(win, '.omnibar-trigger');
@@ -81,7 +81,7 @@ const h = require('./harness.cjs');
     h.assert.strictEqual(ungroupedTag.value, 'md-icon-button', '关闭搜索分类后分组按钮应恢复 standard 变体');
 
     // 再切回开启 → 重新搜索：结果按目录分组且按钮再次强制高亮
-    await toggleSearchGroupSwitch('true');
+    await toggleSearchGroupSwitch(true);
     await h.clickEl(win, '.omnibar-trigger');
     await h.waitFor(win, `!!document.querySelector('.omnibar.mode-edit .omnibar-input')`);
     await h.setReactInput(win, '.omnibar.mode-edit .omnibar-input', dir);
@@ -99,7 +99,7 @@ const h = require('./harness.cjs');
     const restoredTag = await h.js(win, groupBtnTag);
     h.assert.strictEqual(restoredTag.value, 'md-icon-button', '退出搜索后分组按钮应恢复 standard 变体');
     await h.clickEl(win, '[data-kb-zone="topbar-sort"] md-filled-icon-button, [data-kb-zone="topbar-sort"] md-icon-button');
-    await h.waitFor(win, `localStorage.getItem('settings.groupingEnabled') === 'true'`, 5000);
+    await h.waitForConfig('settings.groupingEnabled', true);
   });
 
   h.finish();

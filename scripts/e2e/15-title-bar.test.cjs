@@ -20,7 +20,7 @@ const h = require('./harness.cjs');
     const dir = h.tempDir();
     const dirName = dir.split('/').filter(Boolean).pop();
     h.makeFileTree(dir, { 'a.txt': 'x' });
-    const win = await h.createTestWindow({ argv: ['electron', dir] });
+    let win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
     const titleOf = (w) => h.js(w, `document.querySelector('.title-bar-title .marquee-container')?.title ?? null`);
@@ -28,7 +28,7 @@ const h = require('./harness.cjs');
     // 强制开启标题栏（本机 niri 跟随系统默认隐藏）→ 重载生效；
     // 跑马灯默认关闭（v0.11.34 起首次使用默认关）：标题断言依赖
     // .marquee-container（禁用分支无该类），一并强制开启
-    await h.js(win, `localStorage.setItem('settings.titleBar', 'true'); localStorage.setItem('settings.marqueeEnabled', 'true'); true`);
+    h.setConfig({ 'settings.titleBar': true, 'settings.marqueeEnabled': true });
     win.webContents.reload();
     await h.waitFor(win, `!!document.querySelector('.title-bar')`);
 
@@ -38,10 +38,10 @@ const h = require('./harness.cjs');
     h.assert.strictEqual(win.getTitle(), dirName, 'Electron 窗口标题应同步');
 
     // 完整路径开关：settings.showFullPathTitle=true → 重载 → 显示完整路径
-    await h.js(win, `localStorage.setItem('settings.showFullPathTitle', 'true'); true`);
+    h.setConfig({ 'settings.showFullPathTitle': true });
     win.webContents.reload();
     await h.waitFor(win, `document.querySelector('.title-bar-title .marquee-container')?.title === ${JSON.stringify(dir)}`);
-    await h.js(win, `localStorage.removeItem('settings.showFullPathTitle'); true`);
+    h.unsetConfig(['settings.showFullPathTitle']);
     win.webContents.reload();
     await h.waitFor(win, `!!document.querySelector('.title-bar')`);
     await h.waitFor(win, `document.querySelector('.title-bar-title .marquee-container')?.title === ${JSON.stringify(dirName)}`);
@@ -73,11 +73,13 @@ const h = require('./harness.cjs');
     h.assert.strictEqual(win.isMinimized(), false, '平铺 WM 下 minimizeWindow 应 no-op');
 
     // 立即生效（review 26 设置页化）：打开设置 → 主题和显示分类 → 切
+    // **注意**：本页还有「黑暗主题」同款三态开关且共用同一个类名，
+    // 控件定位必须按 data-settings-row 限定到“显示标题栏”行。
     // 标题栏开关 → 立即消失（无对话框「确定」步骤）
     await h.openSettingsPage(win, `/主题和显示|Theme & Display|テーマと表示|테마 및 표시/`);
-    await h.waitFor(win, `!!document.querySelector('.settings-titlebar-switch-area')`, { timeout: 8000 });
+    await h.waitFor(win, `!!document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area')`, { timeout: 8000 });
     await h.js(win, `(() => {
-      const sw = document.querySelector('.settings-titlebar-switch-area');
+      const sw = document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area');
       if (!sw) return false;
       sw.click();
       return true;
@@ -88,7 +90,7 @@ const h = require('./harness.cjs');
 
     // 再切回开启 → 立即恢复显示
     await h.js(win, `(() => {
-      const sw = document.querySelector('.settings-titlebar-switch-area');
+      const sw = document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area');
       if (!sw) return false;
       sw.click();
       return true;
@@ -105,7 +107,15 @@ const h = require('./harness.cjs');
     const headlineXs = await h.js(win, `Array.from(document.querySelectorAll('.context-menu md-list-item span[slot="headline"]')).map((s) => Math.round(s.getBoundingClientRect().left))`);
     h.assert.strictEqual(new Set(headlineXs.value).size, 1, `菜单文字应左对齐，实际 x: ${JSON.stringify(headlineXs.value)}`);
 
-    // 最大化 / 还原：主进程状态与图标切换（平铺下最大化是第一个按钮）
+    // 最大化 / 还原：主进程状态与图标切换（平铺下最大化是第一个按钮）。
+    // **注意**：无头合成器（mutter --headless）下虚拟显示器尺寸与窗口尺寸
+    // 相同时（1400×900 对 1400×900），窗口会被判为「已最大化」——先还原，
+    // 否则这次点击实际是「还原」，后续断言全部错位。
+    if (win.isMaximized()) {
+      win.unmaximize();
+      await h.sleep(400);
+    }
+    await h.waitFor(win, `document.querySelectorAll('.title-bar-controls .title-bar-btn')[0].textContent.includes('crop_square')`);
     await h.clickEl(win, '.title-bar-controls .title-bar-btn', { index: 0 });
     await (async () => {
       const t0 = Date.now();
@@ -146,23 +156,25 @@ const h = require('./harness.cjs');
     await h.clickEl(win, '.title-bar-menu-btn');
     await h.waitFor(win, `document.querySelectorAll('.context-menu md-list-item').length === 4`);
 
-    // 「新建窗口」：点击后菜单关闭且创建新窗口（同进程共享后端）
-    await h.clickEl(win, `.context-menu md-list-item`, { index: 0 });
+    // 「新建窗口」：点击后菜单关闭，且经 window:new 发起请求。
+    // harness 的 createNewWindow 是**记录桩**（不真的建窗，建窗路径由
+    // e2e 121 断言），因此这里断言调用记录而不是窗口数量。
+    const beforeNewWindowCalls = h.newWindowCalls.length;
+    // 菜单项用 DOM click：真实坐标点击偶发失手时菜单不会关闭
+    await h.js(win, `(() => {
+      const items = [...document.querySelectorAll('.context-menu md-list-item')];
+      items[0]?.click();
+      return !!items[0];
+    })()`, true);
     await h.waitFor(win, `document.querySelectorAll('.context-menu').length === 0`);
     await (async () => {
       const t0 = Date.now();
       while (Date.now() - t0 < 5000) {
-        if (h.getWindows().length === 2) return;
+        if (h.newWindowCalls.length > beforeNewWindowCalls) return;
         await h.sleep(100);
       }
-      throw new Error('点击「新建窗口」后应创建第二个窗口');
+      throw new Error('点击「新建窗口」应经 window:new 发起请求');
     })();
-    const newWin = h.getWindows().find((w) => w !== win);
-    // 新窗口无启动路径 → 仪表盘（标题异步解析，waitFor 兜底）
-    await h.waitFor(newWin, `!!document.querySelector('.title-bar')`);
-    await h.waitFor(newWin, `document.querySelector('.title-bar-title .marquee-container')?.title === 'Hoshineko Nya~'`);
-    newWin.close();
-    await h.sleep(300);
 
     // 最小化：主进程状态；随后由主进程恢复
     await h.clickEl(win, '.title-bar-controls .title-bar-btn', { index: 0 });
@@ -177,15 +189,22 @@ const h = require('./harness.cjs');
     win.restore();
     await h.sleep(300);
 
-    // 恢复平铺环境
+    // 恢复平铺环境 + 跟随系统：清空设置 → niri（平铺）隐藏标题栏。
+    //
+    // **换窗口，而不是在同一窗口 reload**：`mutter --headless` 下窗口经历过
+    // 一次真实 `minimize()` → `restore()` 之后，可能**永久**拿不到帧
+    // （rAF/ResizeObserver 静默 → AutoSizer 恒测 0 尺寸 → 文件列表空白，
+    // capturePage 只能偶发踢活，实测 4 连跑会反复挂）。新窗口不受影响
+    // （harness 建窗即 pumpFrames）。
     delete process.env.XDG_CURRENT_DESKTOP;
-    win.webContents.reload();
-    await h.waitFor(win, `!!document.querySelector('.title-bar')`);
-
-    // 跟随系统：清空设置 → niri（平铺）隐藏标题栏；detect 结果结构化
-    await h.js(win, `localStorage.removeItem('settings.titleBar'); true`);
-    win.webContents.reload();
-    await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
+    h.unsetConfig(['settings.titleBar']);
+    // 先建新窗口、再关旧的：Electron 默认「最后一个窗口关闭即退出」，
+    // 先关会让测试进程静默死亡（无任何输出）。
+    const staleWin = win;
+    win = await h.createTestWindow({ argv: ['electron', dir] });
+    await h.waitFor(win, `!!document.querySelector('.file-list-item')`, { timeout: 20000 });
+    staleWin.close();
+    await h.sleep(200);
     await h.waitFor(win, `document.querySelectorAll('.title-bar').length === 0`);
     const wm = await h.js(win, `window.electron.detectWindowManager()`);
     h.assert.ok(wm.value && wm.value.kind === 'tiling', `本机应检测为平铺 WM，实际 ${JSON.stringify(wm.value)}`);
@@ -195,16 +214,16 @@ const h = require('./harness.cjs');
     // js click 走同一 React handler 链）：
     // 退出跟随 + 切换为开（平铺 WM 生效值 = 隐藏，点一次应变为手动开）
     await h.openSettingsPage(win, `/主题和显示|Theme & Display|テーマと表示|테마 및 표시/`);
-    await h.waitFor(win, `!!document.querySelector('.settings-titlebar-switch-area')`, { timeout: 8000 });
-    const followChecked = await h.js(win, `document.querySelector('.settings-titlebar-switch-area')?.getAttribute('aria-checked')`);
+    await h.waitFor(win, `!!document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area')`, { timeout: 8000 });
+    const followChecked = await h.js(win, `document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area')?.getAttribute('aria-checked')`);
     h.assert.strictEqual(followChecked.value, 'false', '跟随系统（平铺隐藏）时开关应显示关');
     await h.js(win, `(() => {
-      const sw = document.querySelector('.settings-titlebar-switch-area');
+      const sw = document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area');
       if (!sw) return false;
       sw.click();
       return true;
     })()`, true);
-    const afterToggle = await h.js(win, `document.querySelector('.settings-titlebar-switch-area')?.getAttribute('aria-checked')`);
+    const afterToggle = await h.js(win, `document.querySelector('[data-settings-row="display-show-title-bar"] .settings-titlebar-switch-area')?.getAttribute('aria-checked')`);
     h.assert.strictEqual(afterToggle.value, 'true', '跟随模式下点一次开关应退出跟随并切换为开');
     await h.waitFor(win, `document.querySelectorAll('.title-bar').length === 1`);
 

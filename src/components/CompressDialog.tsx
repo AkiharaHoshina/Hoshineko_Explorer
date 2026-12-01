@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Dialog } from './Dialog';
-import { Button } from './Button';
-import { OutlinedTextField, Radio } from './md';
+import { Dialog } from '@akiharahoshina/hoshineko-explorer-ui/dialog';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
+import { OutlinedTextField, Radio } from '@akiharahoshina/hoshineko-explorer-ui/md';
 import { splitNameExt, generateSafeName } from '../utils/fileConflict';
 import { t } from '../i18n';
 import './CompressDialog.css';

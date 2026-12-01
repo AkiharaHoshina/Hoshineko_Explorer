@@ -1,18 +1,20 @@
 /**
- * e2e 41：选择器/保存器同步规则（立即同步组 + 确认时同步组）。
- * - 立即同步组：`app:set-picker-view-prefs` 现含分类/排序（groupingEnabled/
- *   sortBy/sortOrder）——选择器创建时注入、打开中经广播实时跟随；
- * - 确认时同步组：`app:set-picker-settings`（如 searchGroupByDir）——
- *   选择器创建时注入 config.settings，打开中经广播实时跟随，
- *   搜索结果按目录分组渲染（groupByDir 组头）。
- * 规则文档见 同步规则.md。
+ * e2e 41：选择器/保存器同步规则（立即同步组 + 变更即同步组）。
+ * v0 步 6d 起注入与广播都来自配置存储（不再有 4 份快照 / 上报 IPC）。
+ * - 立即同步组：视图/排序 10 键（viewMode/iconSize/隐藏文件/实心图标/
+ *   跑马灯/分类/排序/控件组折叠…）——选择器创建时注入、打开中经广播
+ *   实时跟随；
+ * - 变更即同步组：searchGroupByDir / showFullPathTitle / locale ——
+ *   选择器创建时注入 config.settings，打开中经广播实时跟随，搜索结果
+ *   按目录分组渲染（groupByDir 组头）。
+ * 规则文档见 docs/选择器同步规则.md。
  */
 const h = require('./harness.cjs');
 
 (async () => {
   await h.setupApp();
 
-  await h.run('41 选择器同步规则（立即组 + 确认时组）', async () => {
+  await h.run('41 选择器同步规则（立即组 + 变更组）', async () => {
     const dir = h.tempDir();
     h.makeFileTree(dir, { 'sub/a.txt': 'x', 'sub/b.txt': 'y' });
 
@@ -20,11 +22,7 @@ const h = require('./harness.cjs');
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
     // ── 立即同步组：分类/排序随主窗口立即同步 ──
-    await h.js(win, `window.electron.setPickerViewPrefs({
-      viewMode: 'grid', iconSize: 64, showHiddenFiles: true,
-      filledIcons: false, marqueeEnabled: true,
-      sortBy: 'size', sortOrder: 'desc', groupingEnabled: false,
-    })`);
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64, 'settings.showHiddenFiles': true, 'settings.filledIcons': false, 'settings.marqueeEnabled': true, 'settings.sortBy': 'size', 'settings.sortOrder': 'desc', 'settings.groupingEnabled': false });
 
     await h.js(win, `window.electron.openPicker({ mode: 'items' }); true`);
     let picker = null;
@@ -46,15 +44,11 @@ const h = require('./harness.cjs');
     h.assert.strictEqual(cfg.value.viewPrefs.groupingEnabled, false, '注入的分类开关应为 false');
 
     // 立即组实时广播：主窗口开分类 → 打开中的选择器立即出现分组头
-    await h.js(win, `window.electron.setPickerViewPrefs({
-      viewMode: 'grid', iconSize: 64, showHiddenFiles: true,
-      filledIcons: false, marqueeEnabled: true,
-      sortBy: 'size', sortOrder: 'desc', groupingEnabled: true,
-    })`);
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64, 'settings.showHiddenFiles': true, 'settings.filledIcons': false, 'settings.marqueeEnabled': true, 'settings.sortBy': 'size', 'settings.sortOrder': 'desc', 'settings.groupingEnabled': true });
     await h.waitFor(picker, `document.querySelectorAll('.file-group-header').length > 0`, 8000);
 
-    // ── 确认时同步组：搜索分类 + 标题栏完整路径 ──
-    await h.js(win, `window.electron.setPickerSettings({ searchGroupByDir: true, showFullPathTitle: true })`);
+    // ── 变更即同步组：搜索分类 + 标题栏完整路径 ──
+    h.setConfig({ 'settings.searchGroupByDir': true, 'settings.showFullPathTitle': true });
     // 第二个选择器：创建时注入 config.settings（initialPath 定位到沙箱目录）
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
     let picker2 = null;
@@ -78,7 +72,7 @@ const h = require('./harness.cjs');
 
     // 实时广播（确认时组）：主窗口确认关闭完整路径 → 打开中的选择器
     // 标题回落为仅模式标题（不含目录路径）
-    await h.js(win, `window.electron.setPickerSettings({ searchGroupByDir: true, showFullPathTitle: false })`);
+    h.setConfig({ 'settings.searchGroupByDir': true, 'settings.showFullPathTitle': false });
     {
       const start = Date.now();
       let reverted = false;
@@ -97,11 +91,7 @@ const h = require('./harness.cjs');
     h.assert.ok(sr.ok && sr.value.results.length > 0, '搜索应返回结果');
     // 搜索前把分组开关注入 false：搜索态下分组按钮仍强制高亮（证明
     // 高亮来自搜索分类强制而非继承分组开关）
-    await h.js(win, `window.electron.setPickerViewPrefs({
-      viewMode: 'grid', iconSize: 64, showHiddenFiles: true,
-      filledIcons: false, marqueeEnabled: true,
-      sortBy: 'size', sortOrder: 'desc', groupingEnabled: false,
-    })`);
+    h.setConfig({ 'settings.viewMode': 'grid', 'settings.iconSize': 64, 'settings.showHiddenFiles': true, 'settings.filledIcons': false, 'settings.marqueeEnabled': true, 'settings.sortBy': 'size', 'settings.sortOrder': 'desc', 'settings.groupingEnabled': false });
     // X8-A 选择器三态状态机（review 16 #2 定案）：面包屑 → 编辑 →
     // 进入搜索 → 搜索态输词（88 号手法；搜索态无 .omnibar-trigger）
     await h.clickEl(picker2, '.omnibar-trigger');
@@ -125,12 +115,12 @@ const h = require('./harness.cjs');
     })()`);
     h.assert.strictEqual(forcedTag.value, 'md-filled-icon-button', '搜索态分组按钮应强制高亮（filled 变体）');
 
-    // 强制态点击无效：分组开关 localStorage 不变
-    const gBefore = await h.js(picker2, `localStorage.getItem('settings.groupingEnabled')`);
+    // 强制态点击无效：分组开关（配置）不变
+    const gBefore = h.getConfig('settings.groupingEnabled');
     await h.clickEl(picker2, '[data-kb-zone="topbar-sort"] md-filled-icon-button, [data-kb-zone="topbar-sort"] md-icon-button');
     await h.sleep(400);
-    const gAfter = await h.js(picker2, `localStorage.getItem('settings.groupingEnabled')`);
-    h.assert.strictEqual(gAfter.value, gBefore.value, '强制态点击分组按钮不应改变分组开关');
+    const gAfter = h.getConfig('settings.groupingEnabled');
+    h.assert.strictEqual(gAfter, gBefore, '强制态点击分组按钮不应改变分组开关');
 
     // 退出搜索（清除按钮）→ 分组按钮恢复可点（groupingEnabled=false → standard）
     await h.clickEl(picker2, '[title="清除搜索"], [title="Clear Search"]');
@@ -141,13 +131,10 @@ const h = require('./harness.cjs');
       return btn ? btn.tagName.toLowerCase() : null;
     })()`);
     h.assert.strictEqual(restoredTag.value, 'md-icon-button', '退出搜索后分组按钮应恢复 standard 变体');
-    // 恢复后可点：先把本地开关置 false（须由主窗口写入——storage 事件
-    // 只在其他窗口派发，选择器自写不更新自身状态；注入值优先于本地，
-    // 本地为默认 true 时点击 true→true 不产生写入），再点击 → 本地翻转 true
-    await h.js(win, `localStorage.setItem('settings.groupingEnabled', 'false'); true`);
-    await h.sleep(300);
+    // 恢复后可点：注入值为 false，点击 → 翻转 true 并写配置
+    // （v0 步 6e：选择器写配置后经 config:changed / picker 广播回传）
     await h.clickEl(picker2, '[data-kb-zone="topbar-sort"] md-filled-icon-button, [data-kb-zone="topbar-sort"] md-icon-button');
-    await h.waitFor(picker2, `localStorage.getItem('settings.groupingEnabled') === 'true'`, 5000);
+    await h.waitForConfig('settings.groupingEnabled', true);
   });
 
   h.finish();

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button } from '../Button';
-import { Icon } from '../Icon';
-import { Slider, OutlinedSelect, SelectOption, OutlinedTextField } from '../md';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { Slider, OutlinedSelect, SelectOption, OutlinedTextField } from '@akiharahoshina/hoshineko-explorer-ui/md';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { NewTabPathDialog } from '../NewTabPathDialog';
 import { OpenRuleManagerDialog } from '../OpenRuleManagerDialog';

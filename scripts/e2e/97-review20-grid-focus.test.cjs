@@ -45,10 +45,11 @@ const { ipcMain } = require('electron');
   };
 
   await h.run('97a 仪表盘固定项网格导航（含添加瓦片）', async () => {
+    // 固定项必须在**建窗之前**种：应用启动时若 `dashboard.pinned` 为空会写入
+    // 默认的 Home/Downloads/Documents，之后再种会被覆盖（实测）
     const pins = Array.from({ length: 7 }, (_, i) => ({ name: `pin${i + 1}`, path: `/tmp/pin${i + 1}`, isDir: true }));
+    h.setConfig({ 'dashboard.pinned': pins });
     const win = await h.createTestWindow({ argv: ['electron', dir] });
-    await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
-    await h.js(win, `localStorage.setItem('dashboard.pinned', ${JSON.stringify(JSON.stringify(pins))}); location.reload();`);
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
     // 进入仪表盘（导航栏第 0 项）
     await h.clickPlace(win, 'dashboard');

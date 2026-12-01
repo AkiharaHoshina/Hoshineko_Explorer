@@ -1,6 +1,5 @@
 import type { IFile, AllDevice, GvfsVolume } from './files';
 import type { PickerConfig, PinnedDirEntry, PickerViewPrefs, PickerThemeSnapshot, PickerSettings } from './picker';
-import type { ThemeConfig } from './theme';
 
 export interface IDrive {
     name: string;
@@ -218,7 +217,94 @@ export type DragClaimResult =
   | { status: 'none' }
   | { status: 'object' };
 
+/** 配置加载诊断（与 electron/configStore.ts 的 ConfigStatus 同构） */
+export type ConfigStatus = 'ok' | 'repaired' | 'fresh';
+
+/** 启动配置快照（preload 顶层同步取得；服务模式 values 为空且 restricted=true） */
+export interface ConfigSnapshot {
+    /** 加载诊断 */
+    status: ConfigStatus;
+    /** 单调递增修订号（两个配置文件取最大值） */
+    revision: number;
+    /** 只含用户显式设置过的键（稀疏，不含默认值） */
+    values: Record<string, unknown>;
+    /** 非空表示由旧 localStorage 迁移而来 */
+    migratedFrom?: 'localstorage';
+    /** `settings` 文件是否已存在（设置已迁移/写过；`state` 先建不算） */
+    settingsExists?: boolean;
+    /** 服务模式占位：不可写、不下发全量键 */
+    restricted?: boolean;
+}
+
+/** 单键变更广播（`config:changed` 的载荷，与 electron/configStore.ts 的 ConfigChange 同构） */
+export interface ConfigChange {
+    /** 被写入 / 被删除的键 */
+    key: string;
+    /** 写入后的值（已通过 schema 校验）；`removed` 为 true 时缺省 */
+    value?: unknown;
+    /** 该键已被删除（恢复默认）：订阅方应回落到自己声明的默认值 */
+    removed?: boolean;
+    /** 本次写入后的全局修订号（可用于丢弃乱序的旧消息） */
+    revision: number;
+}
+
+/** 配置写入 / 迁移结果（与 electron/configStore.ts 的 ConfigSetResult 同构） */
+export type ConfigSetResult =
+    | { ok: true; revision: number }
+    | {
+        ok: false;
+        /** 失败类别：校验拒绝 / 版本冲突 / 落盘失败 / 已迁移 / 服务模式只读 / 载荷非法 */
+        code: 'INVALID_KEY' | 'INVALID_VALUE' | 'REVISION_CONFLICT' | 'WRITE_FAILED'
+          | 'ALREADY_MIGRATED' | 'READ_ONLY' | 'INVALID_PAYLOAD';
+        /** 出错的键（校验类错误才有） */
+        key?: string;
+        /** 错误描述 */
+        message?: string;
+        /** 当前快照（REVISION_CONFLICT 时供重读） */
+        current?: ConfigSnapshot;
+    };
+
+/** 配置诊断（不含配置值） */
+export interface ConfigDiagnostics {
+    /** 配置目录绝对路径 */
+    dir: string;
+    /** 加载诊断 */
+    status: ConfigStatus;
+    /** 当前修订号 */
+    revision: number;
+    /** 各文件的显式键数量 */
+    keys: { settings: number; state: number };
+    /** 存在的备份文件（新→旧） */
+    backups: string[];
+    /** 解析/校验失败被跳过的文件 */
+    badFiles: string[];
+    /** 加载时被丢弃的键 */
+    rejectedKeys: string[];
+    /** 缺少 checksum 的文件（人工编辑过） */
+    checksumMissing: string[];
+    /** 上次落盘失败信息 */
+    lastError?: string;
+}
+
 export interface IElectronAPI {
+    /** 启动时的配置快照（只读；运行期变更订阅见 configOnChanged） */
+    configSnapshot?: ConfigSnapshot;
+    /** 建窗时同步迁移旧存储的结果（null/undefined = 没有可迁移的键；诊断用） */
+    configLegacyMigration?: ConfigSetResult | null;
+    /** 配置诊断（目录/状态/修订号/坏文件；不含配置值） */
+    configDiagnostics: () => Promise<ConfigDiagnostics>;
+    /** 首次升级迁移（服务模式返回 READ_ONLY） */
+    configMigrate: (legacy: Record<string, unknown>) => Promise<ConfigSetResult>;
+    /** 写入一个键值批次（主进程是唯一写者；服务模式返回 READ_ONLY） */
+    configSet: (patch: Record<string, unknown>, expectedRevision?: number) => Promise<ConfigSetResult>;
+    /** 恢复默认设置：删除所有设置类配置键（服务模式返回 READ_ONLY） */
+    configResetSettings: () => Promise<ConfigSetResult>;
+    /**
+     * 订阅运行期配置变更（主进程写入成功后广播到所有窗口）。
+     *
+     * @returns 取消订阅函数
+     */
+    configOnChanged: (listener: (change: ConfigChange) => void) => () => void;
     getThemeCss: (customPath?: string) => Promise<string | null>;
     /**
      * 加载用户选择的 Matugen 主题（选择器 items 模式可选目录）：文件须为
@@ -362,22 +448,6 @@ export interface IElectronAPI {
     getPickerConfig: () => Promise<PickerConfig | null>;
     /** 选择器窗口回传选中结果（null = 取消），主进程随后关闭该窗口 */
     resolvePicker: (paths: string[] | null) => Promise<void>;
-    /** 上报侧边栏固定项（主进程落盘快照，供服务模式选择器窗口显示固定目录） */
-    setPinnedDirs: (pinnedDirs: PinnedDirEntry[]) => Promise<void>;
-    /** 上报选择器显示偏好（主进程落盘快照，供服务模式选择器窗口跟随视图模式等只读设置） */
-    setPickerViewPrefs: (prefs: PickerViewPrefs) => Promise<void>;
-    /**
-     * 上报主题快照（settings.theme 颜色配置 + settings.darkMode 明暗）：
-     * 主进程原子落盘到 GUI userData，供服务模式常驻进程的选择器/
-     * 保存器窗口注入（userData 隔离读不到 GUI 的 localStorage）。
-     */
-    setThemeSnapshot: (config: ThemeConfig | null, darkMode: boolean | null) => Promise<void>;
-    /**
-     * 上报选择器设置快照（确认时同步组，如搜索分类）：主窗口设置按下
-     * 确定/退出时调用，原子落盘到 GUI userData，供服务模式常驻进程的
-     * 选择器/保存器窗口注入（见 同步规则.md）。
-     */
-    setPickerSettings: (settings: PickerSettings) => Promise<void>;
     readFile: (path: string) => Promise<string | null>;
     /**
      * 读取文本预览内容（预览面板用）。大小上限 512 KiB：
@@ -659,7 +729,7 @@ export interface IElectronAPI {
     setIcon: (iconType: string) => Promise<void>;
     /**
      * 界面缩放：设置本窗口的整页缩放（zoom factor，范围 0.5–2.0）。
-     * 对应设置「界面缩放」滑条（50%–200%）；各窗口经 storage 事件
+     * 对应设置「界面缩放」滑条（50%–200%）；各窗口经 config:changed
      * 同步后自行调用；初始缩放在 main.tsx 于首帧绘制前应用。
      */
     setUiZoom: (factor: number) => Promise<void>;

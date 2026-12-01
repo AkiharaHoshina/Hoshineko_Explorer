@@ -1,10 +1,10 @@
 /**
  * e2e 32：选择器/保存器侧边栏固定目录注入（pinnedDirs 快照链路）。
- * - GUI 渲染进程经 `app:set-pinned-dirs` 上报固定项 → 主进程落盘快照；
+ * - 固定项写在配置 `sidebar.pinned`，主进程派生出 picker 注入值；
  * - 选择器窗口（picker:open）与 portal SaveFile（保存器）读取配置时
  *   拿到主进程注入的 pinnedDirs（userData 隔离下 localStorage 读不到），
  *   侧边栏渲染固定目录并可点击导航。
- * 注意：断言用「setPinnedDirs 注入」而非 localStorage——harness 所有
+ * 注意：断言用「配置注入的固定项」而非 localStorage——harness 所有
  * 窗口共享同一 session，若直接写 localStorage 会掩盖注入链路本身。
  */
 const h = require('./harness.cjs');
@@ -22,11 +22,13 @@ const path = require('path');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
-    // 模拟 GUI 固定两个目录（App.tsx 在真实运行时经同一通道上报）
-    await h.js(win, `window.electron.setPinnedDirs([
-      { name: 'PinnedFolder', path: ${JSON.stringify(pin1)}, isDir: true },
-      { name: 'SecondPin', path: ${JSON.stringify(pin2)}, isDir: true },
-    ])`);
+    // 模拟 GUI 固定两个目录（走配置存储；选择器注入从 sidebar.pinned 派生）
+    h.setConfig({
+      'sidebar.pinned': [
+        { name: 'PinnedFolder', path: pin1, isDir: true },
+        { name: 'SecondPin', path: pin2, isDir: true },
+      ],
+    });
 
     // 内置选择器（picker:open）：配置应注入固定目录
     await h.js(win, `window.__pickerResult = window.electron.openPicker({ mode: 'items' }).then((p) => { window.__pickerResult = p; return p; }); true`);
@@ -61,8 +63,35 @@ const path = require('path');
       '侧边栏应渲染两个固定目录条目',
     );
 
-    // 点击固定条目 → 导航到固定目录
-    await h.clickEl(picker, `.sidebar-item[data-sidebar-target="place:${pin1}"]`);
+    // 点击固定条目 → 导航到固定目录。
+    // Places 分页的硬规则（见 `docs/e2e坑点手册.md`）：全部页常驻 DOM，非当前页
+    // `display:none`（rect 为 0）。固定项段可能落在第 2 页——坐标点击前必须先
+    // 切到它所在页，否则事件会落到别处（此前靠「固定项恰好停在第 1 页」才过）。
+    const pinItem = `.sidebar-item[data-sidebar-target="place:${pin1}"]`;
+    const pageIndex = await h.js(picker, `(() => {
+      const pages = [...document.querySelectorAll('.sidebar-page')];
+      return pages.findIndex((p) => p.querySelector(${JSON.stringify(pinItem)}));
+    })()`);
+    h.assert.ok(pageIndex.value >= 0, '固定项应渲染在某个 Places 页里');
+    const activeIndex = await h.js(picker, `(() => [...document.querySelectorAll('.sidebar-page')].findIndex((p) => p.hasAttribute('data-active')))()`);
+    if (activeIndex.value !== pageIndex.value) {
+      const switched = await h.js(picker, `(() => {
+        const dot = document.querySelectorAll('.sidebar-dot')[${pageIndex.value}];
+        if (!dot) return false;
+        dot.click();
+        return true;
+      })()`, true);
+      h.assert.ok(switched.value, '应能切换到固定项所在的 Places 页');
+      await h.waitFor(picker, `[...document.querySelectorAll('.sidebar-page')].findIndex((p) => p.hasAttribute('data-active')) === ${pageIndex.value}`);
+    }
+    // 布局完成前 rect 可能还是 0×0，等有尺寸再点
+    await h.waitFor(picker, `(() => {
+      const el = document.querySelector(${JSON.stringify(pinItem)});
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    })()`);
+    await h.clickEl(picker, pinItem);
     await h.waitFor(picker, `!!document.querySelector('.file-list-item[data-path="${pin1}/a.txt"]')`);
     await h.js(picker, `window.electron.resolvePicker(null); true`);
     {

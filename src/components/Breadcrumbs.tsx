@@ -1,10 +1,10 @@
 import React, { useRef, useEffect, useState, useMemo, useCallback } from "react";
 import "./Breadcrumbs.css";
-import { Button } from "./Button";
-import { Icon } from "./Icon";
-import { Chip } from "./md";
-import { ContextMenu } from "./ContextMenu";
-import type { ContextMenuItem } from "./ContextMenu";
+import { Button } from "@akiharahoshina/hoshineko-explorer-ui/button";
+import { Icon } from "@akiharahoshina/hoshineko-explorer-ui/icon";
+import { Chip } from "@akiharahoshina/hoshineko-explorer-ui/md";
+import { ContextMenu } from "@akiharahoshina/hoshineko-explorer-ui/context-menu";
+import type { ContextMenuItem } from "@akiharahoshina/hoshineko-explorer-ui/context-menu";
 import { useDrag } from "../contexts/DragContext";
 import type { IFile } from "../types/files";
 import { createAddressBarDropHandler } from "../utils/addressBarDrop";

@@ -16,19 +16,19 @@ const h = require('./harness.cjs');
   await h.run('29 仪表盘最近访问：名称优先 + 整行标题', async () => {
     const dir = h.tempDir();
     h.makeFileTree(dir, { 'a.txt': 'x' });
-    const win = await h.createTestWindow({ argv: ['electron', dir] });
-    await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
-    // 场景一需要跑马灯开启（v0.11.34 起首次使用默认关）
-    await h.js(win, `localStorage.setItem('settings.marqueeEnabled', JSON.stringify(true)); location.reload();`);
-    await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
+    // 场景一需要跑马灯开启（v0.11.34 起首次使用默认关）。
+    // 最近访问必须在**建窗之前**种：窗口一打开就会把启动目录写进
+    // `dashboard.recent`（ExplorerTab 的 addToRecents），之后再种会被覆盖。
     const longPath = '/home/sbchild/.config/Code/Cache/CacheData/very/long/sub/directory/that/keeps/going/on';
     const longName = 'file:---home-hoshina-%E6%96%87%E6%A1%A3-_03.2.2';
     const entry = (name, path) => ({ name, path, isDirectory: true, size: 0, mtime: new Date().toISOString() });
-    await h.js(
-      win,
-      `localStorage.setItem('dashboard.recent', JSON.stringify([${JSON.stringify(entry('index-dir', longPath))}, ${JSON.stringify(entry(longName, `${longPath}/${longName}`))}])); location.reload();`,
-    );
+    h.setConfig({
+      'settings.marqueeEnabled': true,
+      'dashboard.recent': [entry('index-dir', longPath), entry(longName, `${longPath}/${longName}`)],
+    });
+
+    const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
     /** 按名称定位 recent 条目（应用启动会把启动目录也加入最近，须精确定位） */
@@ -76,10 +76,8 @@ const h = require('./harness.cjs');
     );
 
     // 场景二：跑马灯关闭——长名称截断的省略号不得溢出条目边界
-    await h.js(
-      win,
-      `localStorage.setItem('settings.marqueeEnabled', JSON.stringify(false)); location.reload();`,
-    );
+    h.setConfig({ 'settings.marqueeEnabled': false });
+    win.webContents.reload();
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
     await h.clickPlace(win, 'dashboard');
     await h.waitFor(win, `!!(${findItem(longName)})`);

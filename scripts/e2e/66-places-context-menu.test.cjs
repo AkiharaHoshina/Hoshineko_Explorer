@@ -2,7 +2,8 @@
  * e2e 66：Places 位置区右键菜单（仪表盘 / 标准位置 / 回收站）。
  * - 仪表盘 = 仅「打开」（1 项 0 分界线），点击导航到仪表盘；
  * - 标准位置（Home 等）= 文件区文件夹菜单裁剪掉复制/剪切/删除/永久删除/
- *   重命名/解压/压缩（6 项 1 分界线——中段条目删空后连续 divider 折叠）；
+ *   重命名/解压/压缩（v3.0.1040 起 8 项：追加「在新标签页/新窗口打开」；
+ *   中段条目删空后连续 divider 折叠）；
  *   「属性」经 fs:stat 补全真实 mtime/size（修改时间不得为 1970）；
  * - 回收站 = 「打开 + 属性」（2 项 0 分界线）；「打开」导航 trash:// 视图；
  *   「属性」位置行显示 trash:// 虚拟路径、大小经 get-directory-size 的
@@ -132,8 +133,10 @@ const os = require('os');
       const s = await menuStructure();
       const labels = s.value.labels;
       const has = (re) => labels.some((l) => re.test(l));
-      h.assert.strictEqual(labels.length, 6, `标准位置菜单应 6 项，实得 ${labels.length}: ${labels.join(' / ')}`);
+      h.assert.strictEqual(labels.length, 8, `标准位置菜单应 8 项，实得 ${labels.length}: ${labels.join(' / ')}`);
       h.assert.ok(has(/^(打开|Open)$/), '应含「打开」');
+      h.assert.ok(has(/在新标签页打开|new tab/i), '应含「在新标签页打开」');
+      h.assert.ok(has(/在新窗口打开|new window/i), '应含「在新窗口打开」');
       h.assert.ok(has(/内置终端|built-in terminal/i), '应含「在内置终端打开」');
       h.assert.ok(has(/默认终端|default terminal/i), '应含「在默认终端中打开」');
       h.assert.ok(has(/固定到侧边栏|Pin to Sidebar/i), '应含「固定到侧边栏」');

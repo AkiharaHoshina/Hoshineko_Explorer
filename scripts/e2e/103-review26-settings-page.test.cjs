@@ -171,7 +171,7 @@ const { ipcMain } = require('electron');
       sw.click();
       return true;
     })()`, true);
-    await h.waitFor(win, `localStorage.getItem('settings.showDashboard') === 'false'`, 5000);
+    await h.waitForConfig('settings.showDashboard', false);
     await h.waitFor(win, `(() => {
       const items = [...document.querySelectorAll('.sidebar-page[data-active] .sidebar-item')];
       return !items.some((x) => (x.querySelector('md-icon')?.textContent ?? '') === 'dashboard');
@@ -239,7 +239,7 @@ const { ipcMain } = require('electron');
       dlgs[dlgs.length - 1].querySelector('md-filled-button').click();
       return true;
     })()`, true);
-    await h.waitFor(win, `localStorage.getItem('settings.newTabPath') === '"settings://"'`, 5000);
+    await h.waitForConfig('settings.newTabPath', 'settings://');
     // 新建标签页 → 直接打开设置页
     await h.clickEl(win, '.new-tab-btn');
     await h.waitFor(win, `(() => {
@@ -579,12 +579,15 @@ const { ipcMain } = require('electron');
     }
     h.assert.strictEqual(z, 'sidebar', `末控件 Tab 应放行走全局循环（实际 ${z}）`);
 
-    // 方向键：回到设置页内按序移动落点
-    for (let i = 0; i < 12; i++) {
+    // 方向键：回到设置页内按序移动落点（分区循环里两站之间可能还有
+    // sidebar/tabbar 等，12 步不够——给到 30 步并显式断言回到设置分区）
+    let backToSettings = false;
+    for (let i = 0; i < 30; i++) {
       await h.key(win, 'Tab');
       await h.sleep(120);
-      if ((await zoneOf()).value === 'settings') break;
+      if ((await zoneOf()).value === 'settings') { backToSettings = true; break; }
     }
+    h.assert.ok(backToSettings, 'Tab 应能回到设置分区');
     await h.key(win, 'Down');
     await h.sleep(200);
     const movedDown = await h.js(win, `(() => {

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState, useEffect, useCallback } from 'react';
+import { syncGet, isConfigWritable } from '../config/bootstrap';
 
 interface LocaleModule {
   default: Record<string, any>;
@@ -58,11 +59,24 @@ function parseStoredLocale(stored: string | null): Locale | null {
   return null;
 }
 
+/**
+ * 把「已解析的值」归一成合法 Locale（配置快照里是真正的值，不是 JSON 文本）。
+ *
+ * @param value - 快照值 / 旧存储值
+ * @returns 合法 Locale；非法时 `null`
+ */
+function parseStoredLocaleValue(value: unknown): Locale | null {
+  if (value === 'auto') return 'auto';
+  if (typeof value === 'string' && langs[value]) return value as Locale;
+  return null;
+}
+
 function detectLocale(): Locale {
   try {
-    const stored = parseStoredLocale(localStorage.getItem('settings.locale'));
+    // 配置优先、旧 localStorage 兜底（bootstrap 内部决定走哪条）
+    const stored = parseStoredLocaleValue(syncGet<string>('settings.locale', 'auto'));
     if (stored) return stored;
-  } catch { /* localStorage not available */ }
+  } catch { /* 读取失败按 auto */ }
   return 'auto';
 }
 
@@ -74,15 +88,20 @@ function notify() { _subs.forEach(fn => fn()); }
 export function setLocale(locale: Locale) {
   if (_locale === locale) return;
   _locale = locale;
-  // 统一用 JSON 格式写入（与 useLocalStorage 一致），
-  // 避免裸字符串让其他窗口的 JSON.parse 失败而无法跨窗口同步
-  try { localStorage.setItem('settings.locale', JSON.stringify(locale)); } catch { /* localStorage not available */ }
+  // 统一用 JSON 格式写入（与 useLocalStorage 一致）。
+  // GUI 模式（配置可写）不写旧存储：v0 步 6e 起影子副本已退休，语言经
+  // `config:changed` → `useLocalStorage('settings.locale')` → 各窗口 effect
+  // 同步。服务模式 / 非 Electron 仍写旧存储（那是唯一落点）。
+  if (!isConfigWritable()) {
+    try { localStorage.setItem('settings.locale', JSON.stringify(locale)); } catch { /* localStorage not available */ }
+  }
   notify();
 }
 
 /**
- * 跨窗口同步：其他窗口修改语言时（浏览器 storage 事件，Electron 多窗口
- * 共享同一分区）直接更新本窗口的模块状态并通知订阅者，所有 t() 即时生效。
+ * 跨窗口同步（遗留通道）：GUI 模式的语言同步走 `config:changed` →
+ * `useLocalStorage('settings.locale')` → 各窗口 effect；这里的 storage 监听
+ * 只服务浏览器开发态 / 服务模式的旧存储（v0 步 6e 起 GUI 不再写旧存储）。
  * 相同值写入不会重复派发事件，setLocale 的同值早退保证无循环。
  */
 if (typeof window !== 'undefined') {

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from "react";
 import { showToast } from "./utils/toast";
-import { t, setLocale, getLocale, type Locale } from "./i18n";
+import { t, setLocale, type Locale } from "./i18n";
 import { initDragIcons } from "./utils/dragIconRenderer";
 import "./index.css";
 import { ToastContainer } from "react-toastify";
@@ -13,7 +13,7 @@ import { ThemeService } from "./services/ThemeService";
 import { FileSystemService } from "./services/FileSystemService";
 import { Sidebar, type SidebarPinnedItem } from "./components/Sidebar";
 import type { PinnedItem } from "./components/Dashboard";
-import { Icon } from "./components/Icon";
+import { Icon } from "@akiharahoshina/hoshineko-explorer-ui/icon";
 /* eslint-disable react-hooks/preserve-manual-memoization -- React Compiler 对超大型组件（AppContent ~3300 行，review 26 设置页面化后再度越过阈值）bail out，依赖数组由源码人工维护（该规则仅在编译跳过时审计） */
 import {
   SettingsContext,
@@ -22,8 +22,8 @@ import {
   type BackButtonKind,
   type DragFileAction,
 } from "./contexts/SettingsContext";
-import { ContextMenu } from "./components/ContextMenu";
-import type { ContextMenuItem } from "./components/ContextMenu";
+import { ContextMenu } from "@akiharahoshina/hoshineko-explorer-ui/context-menu";
+import type { ContextMenuItem } from "@akiharahoshina/hoshineko-explorer-ui/context-menu";
 import { HoshinekoNyaDialog } from "./components/HoshinekoNyaDialog";
 import { DEFAULT_TERMINAL_HEIGHT } from "./components/terminalConstants";
 
@@ -37,14 +37,16 @@ const TerminalPanel = lazy(() =>
 import { TitleBar } from "./components/TitleBar";
 import type { IFile, GvfsVolume } from "./types/files";
 import type { BackendConflictInfo, PortalRuntimeInfo } from "./types/electron";
-import { Dialog } from "./components/Dialog";
-import { Button } from "./components/Button";
-import { OutlinedTextField } from "./components/md";
+import { Dialog } from "@akiharahoshina/hoshineko-explorer-ui/dialog";
+import { Button } from "@akiharahoshina/hoshineko-explorer-ui/button";
+import { OutlinedTextField } from "@akiharahoshina/hoshineko-explorer-ui/md";
 import { TabBar } from "./components/TabBar";
 import { ExplorerTab } from "./components/ExplorerTab";
 import { OpenWithDialog } from "./components/OpenWithDialog";
 import { PropertiesDialog } from "./components/PropertiesDialog";
 import { useLocalStorage } from "./hooks/useLocalStorage";
+import { resetSettingsToDefaults } from "./config/write";
+import { hasStoredValue } from "./config/bootstrap";
 import { useUiZoom } from "./hooks/useUiZoom";
 import { zoomIconSize } from "./utils/iconZoom";
 import { parseSearchPath, SEARCH_DEFAULT_LIMIT, SEARCH_DEFAULT_TIMEOUT } from "./utils/searchPath";
@@ -425,7 +427,7 @@ function AppContent() {
   /**
    * 侧边栏固定目录拖拽排序：把 from 位置的条目移动到 to 位置
    * （固定区条目 HTML5 DnD，仅排序，不经过文件拖拽系统；
-   * 顺序变更自动经 setPinnedDirs 持久化 + 上报主进程快照）。
+   * 顺序变更自动经 setPinnedDirs 写配置，服务模式选择器经广播跟随）。
    */
   const reorderPinnedDir = useCallback(
     (from: number, to: number) => {
@@ -584,18 +586,6 @@ function AppContent() {
   } = useRenameDialog(refreshActiveTab, syncPinnedDirsAfterRename, renameProjection);
 
   /**
-   * 固定项上报主进程（含首次挂载）：主进程原子落盘快照到 GUI 的
-   * userData 目录，服务模式（--portal / --filemanager1）常驻进程的
-   * 选择器/保存器窗口经快照读取固定目录——其 userData 与 GUI 隔离，
-   * 读不到本窗口的 localStorage（详见 main.ts 的隔离注释）。
-   */
-  useEffect(() => {
-    void window.electron.setPinnedDirs(pinnedDirs).catch(() => {
-      /* 主进程无此 handler（旧版/测试环境）时静默忽略 */
-    });
-  }, [pinnedDirs]);
-
-  /**
    * 仪表盘固定项状态。上提到 App 而非留在 Dashboard 内：
    * 同窗口两个 useLocalStorage 同键实例不会互相同步（storage 事件
    * 只在跨窗口触发），文件/文件夹右键菜单「固定到仪表盘」与仪表盘
@@ -612,7 +602,9 @@ function AppContent() {
    * 清空全部固定项的选择）。
    */
   const hasStoredDashboardPins = useRef<boolean>(
-    localStorage.getItem("dashboard.pinned") !== null,
+    // 必须问「配置或旧存储」：只查 localStorage 会在配置已接管后误判
+    //（配置里有固定项、旧存储被清空 → 用默认 Home/Downloads/Documents 覆盖）
+    hasStoredValue("dashboard.pinned"),
   );
 
   /**
@@ -836,7 +828,7 @@ function AppContent() {
   );
   /** 右上角排序/分组控件组折叠（仅「更多」按钮 + 溢出菜单）：
    *  settings.sortControlsCollapsed 持久化，与选择器/保存器同步
-   *  （立即同步组，随 viewPrefs 快照注入继承） */
+   *  （立即同步组，随 viewPrefs 注入继承） */
   const [sortControlsCollapsed, setSortControlsCollapsed] = useLocalStorage<boolean>(
     "settings.sortControlsCollapsed",
     false,
@@ -846,7 +838,7 @@ function AppContent() {
    * 手动切换入口（收起把手 /「展开控件」项），窗口过窄自动折叠、
    * 宽度正常自动展开（判定与展开态自动换行同条件，见
    * useAutoSortCollapse）——settings.sortControlsAutoCollapsed 持久化，
-   * 与选择器/保存器同步（立即同步组，随 viewPrefs 快照注入继承）。
+   * 与选择器/保存器同步（立即同步组，随 viewPrefs 注入继承）。
    */
   const [sortControlsAutoCollapse, setSortControlsAutoCollapse] = useLocalStorage<boolean>(
     "settings.sortControlsAutoCollapse",
@@ -987,15 +979,21 @@ function AppContent() {
     "settings.searchTimeout",
     String(SEARCH_DEFAULT_TIMEOUT),
   );
+  /**
+   * 界面语言；默认值必须是 schema 里的 `'auto'`（跟随系统），**不能**用
+   * `getLocale()`：后者返回的是当前解析结果（例如 `en-US`），恢复默认时
+   * hook 会回落到这个"默认值"，把「跟随系统」变成显式 `en-US`（e2e 44 抓到的）。
+   * 首帧语言由 i18n 自己经 `detectLocale()` 决定，与本 hook 的默认值无关。
+   */
   const [locale, setLocaleState] = useLocalStorage<Locale>(
     "settings.locale",
-    getLocale(),
+    "auto",
   );
 
   /**
    * 应用语言：先同步更新 i18n 模块（当前窗口所有订阅者立即重渲染），
-   * 再更新持久化状态（useLocalStorage 写入 localStorage 并触发其他窗口
-   * 的 storage 事件）。若顺序相反，App 的重渲染会发生在 _locale 更新之前，
+   * 再更新持久化状态（useLocalStorage 写配置，其他窗口经 config:changed
+   * 跟随）。若顺序相反，App 的重渲染会发生在 _locale 更新之前，
    * 未订阅 useLocale 的组件（导航栏、标签栏等）会晚一个渲染周期才显示
    * 新语言——这正是此前"设置窗口点击确定/退出才响应"的原因。
    */
@@ -1014,32 +1012,8 @@ function AppContent() {
   );
 
   /**
-   * 选择器显示偏好上报主进程（含首次挂载）：与固定项同一快照机制，
-   * 服务模式常驻进程的选择器/保存器窗口从快照注入视图模式（网格/
-   * 列表）、图标大小、分类、排序等偏好——其 userData 隔离读不到
-   * 本窗口的 localStorage。立即同步组：任何变化即刻上报并经快照
-   * 监听广播到打开中的选择器/保存器（同步规则见 同步规则.md）。
-   */
-  useEffect(() => {
-    void window.electron.setPickerViewPrefs({
-      viewMode,
-      iconSize,
-      showHiddenFiles,
-      filledIcons,
-      marqueeEnabled,
-      sortBy,
-      sortOrder,
-      groupingEnabled,
-      sortControlsCollapsed,
-      sortControlsAutoCollapse,
-    }).catch(() => {
-      /* 主进程无此 handler（旧版/测试环境）时静默忽略 */
-    });
-  }, [viewMode, iconSize, showHiddenFiles, filledIcons, marqueeEnabled, sortBy, sortOrder, groupingEnabled, sortControlsCollapsed, sortControlsAutoCollapse]);
-
-  /**
    * 界面缩放（整页缩放，百分比）。持久化于 settings.uiScale，
-   * 变更时经 IPC 应用本窗口 zoom factor，跨窗口 storage 同步。
+   * 变更时经 IPC 应用本窗口 zoom factor，跨窗口经 config:changed 同步。
    */
   const [uiScale, setUiScale] = useUiZoom();
 
@@ -1149,22 +1123,6 @@ function AppContent() {
     "settings.showFullPathTitle",
     false,
   );
-
-  /**
-   * 选择器设置快照上报（review 26 改为**每次变更即上报**）：设置页
-   * 立即生效语义下不再有「确定时」——搜索分类、标题栏完整路径、语言
-   * 任何变更即时同步到服务模式选择器/保存器（原子写开销小，频率上升
-   * 可接受）；初始挂载也上报一次（种子值）。
-   */
-  useEffect(() => {
-    void window.electron.setPickerSettings({
-      searchGroupByDir,
-      showFullPathTitle,
-      locale,
-    }).catch(() => {
-      /* 主进程无此 handler（旧版/测试环境）时静默忽略 */
-    });
-  }, [searchGroupByDir, showFullPathTitle, locale]);
 
   /** 默认文件管理器：是否为 inode/directory 的默认处理程序（xdg-mime） */
   const [isDefaultFileManager, setIsDefaultFileManager] = useState(false);
@@ -1770,17 +1728,6 @@ function AppContent() {
   }, [themeConfig, setThemeConfig]);
 
   /**
-   * 主题快照上报（服务模式选择器/保存器注入）：settings.theme 与
-   * settings.darkMode 变化时经 app:set-theme-snapshot 原子落盘到
-   * GUI userData，服务模式常驻进程（userData 隔离读不到 GUI 的
-   * localStorage）创建选择器/保存器窗口时从快照注入颜色主题与明暗
-   * ——否则确认主题后选择器/保存器仍显示默认主题。
-   */
-  useEffect(() => {
-    void window.electron?.setThemeSnapshot(themeConfig, darkMode);
-  }, [themeConfig, darkMode]);
-
-  /**
    * 窗口默认启动页：仅当无显式启动路径（argv 目录/文件、FileManager1
    * ShowItems 定位提示）时经此落点。仪表盘入口被关闭（settings.showDashboard
    * =false）时落到自定义新标签页目录（settings.newTabPath，与 Ctrl+T 同
@@ -1798,80 +1745,20 @@ function AppContent() {
    * 主题颜色与明暗跟随系统、标题栏跟随系统、完整路径关、滚动文本
    * 关、搜索分类开、home 存储占用关、文件预览关、计算目录大小开、
    * 自动创建桌面图标与应用程序菜单条目开。
-   * 各 setter 写 localStorage 触发跨窗口 storage 同步，快照上报
-   * effect 随状态变化自动落盘（选择器/保存器同步跟随）。
+   * 各 setter 写配置（config:set），主进程广播 config:changed，
+   * 服务模式选择器另经配置监听广播跟随。
+   */
+  /**
+   * 恢复默认设置（v0 步 5 起由主进程执行）：
+   * 删除所有 `part: 'settings'` 的配置键 → 主进程逐键广播 `removed` →
+   * 各 hook 回落自己声明的默认值（数据键 `sidebar.*` / `dashboard.*` 不动）。
+   *
+   * 以前这里是 34 条手写 setter（还漏了 4 个键）；改成 schema 驱动后
+   * 新增设置项自动纳入，也不会再出现「写了新设置忘了加恢复默认」。
    */
   const handleRestoreDefaults = useCallback(() => {
-    handleLocaleChange("auto");
-    setShowHiddenFiles(true);
-    setDragFileAction("ask");
-    setPrideAccent(null);
-    setViewMode("list");
-    setIconSize(48);
-    setUiScale(100);
-    setFilledIcons(false);
-    setBackButtons(DEFAULT_BACK_BUTTONS);
-    setBackHistoryLimit(DEFAULT_BACK_HISTORY_LIMIT);
-    setThemeConfig(null);
-    setDarkMode(null);
-    setTitleBarMode(null);
-    setShowFullPathTitle(false);
-    setMarqueeEnabled(false);
-    setSearchGroupByDir(true);
-    setSearchLimit(String(SEARCH_DEFAULT_LIMIT));
-    setSearchTimeout(String(SEARCH_DEFAULT_TIMEOUT));
-    setShowHomeStorageUsage(false);
-    setFilePreviewEnabled(false);
-    setCalculateDirSize(true);
-    setSortControlsCollapsed(false);
-    setSortControlsAutoCollapse(false);
-    setPreviewCollapsed(false);
-    setSparklineWindowSeconds(60);
-    setAlertTempC(85);
-    setAlertDiskPct(90);
-    setObjectClassOrder([]);
-    setSearchRecentCount(5);
-    setNewTabPath("/");
-    setShowDashboard(true);
-    setShowObjects(true);
-    setShowTerminalPlace(true);
-    setSidebarWheelSensitivity(100);
-  }, [
-    handleLocaleChange,
-    setShowHiddenFiles,
-    setDragFileAction,
-    setPrideAccent,
-    setViewMode,
-    setIconSize,
-    setUiScale,
-    setFilledIcons,
-    setBackButtons,
-    setBackHistoryLimit,
-    setThemeConfig,
-    setDarkMode,
-    setTitleBarMode,
-    setShowFullPathTitle,
-    setMarqueeEnabled,
-    setSearchGroupByDir,
-    setSearchLimit,
-    setSearchTimeout,
-    setShowHomeStorageUsage,
-    setFilePreviewEnabled,
-    setCalculateDirSize,
-    setSortControlsCollapsed,
-    setSortControlsAutoCollapse,
-    setPreviewCollapsed,
-    setSparklineWindowSeconds,
-    setAlertTempC,
-    setAlertDiskPct,
-    setObjectClassOrder,
-    setSearchRecentCount,
-    setNewTabPath,
-    setShowDashboard,
-    setShowObjects,
-    setShowTerminalPlace,
-    setSidebarWheelSensitivity,
-  ]);
+    void resetSettingsToDefaults();
+  }, []);
 
   const hasInitialized = useRef(false);
 
@@ -1921,8 +1808,8 @@ function AppContent() {
       }
       // Ctrl+滚轮：文件区图标大小缩放（与设置滑条同范围/步进 16–128±8）。
       // 主窗口是权威来源：写 settings.iconSize → GUI 模式选择器经共享
-      // session 的 storage 事件实时跟随；服务模式经 viewPrefs 快照广播
-      // 到达打开中的选择器/保存器（立即同步组）。对话框打开时不缩放
+      // session 的 storage 事件实时跟随；服务模式经配置监听广播的
+      // picker:view-prefs-changed 到达打开中的选择器/保存器（立即同步组）。对话框打开时不缩放
       //（此时 target 必在对话框内，不可能命中文件区容器）。
       if (
         e.ctrlKey &&

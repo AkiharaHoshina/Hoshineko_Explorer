@@ -1,10 +1,10 @@
 /**
- * e2e 47：固定目录顺序的实时同步与选择器只读。
- * - 主窗口间实时同步：B 窗口写 sidebar.pinned（等价于另一主窗口完成
- *   拖拽排序）→ storage 事件 → 主窗口 A 侧边栏实时变序；A 的 App
- *   侧 effect 随后经 app:set-pinned-dirs 上报新顺序快照；
- * - 快照广播（picker:pinned-dirs-changed，harness 在 handler 内模拟
- *   main.ts 的 startSnapshotWatcher 广播）→ 打开中的选择器实时跟随；
+ * e2e 47：固定目录顺序的实时同步与选择器只读（v0 步 6d：配置链路）。
+ * - 主窗口间实时同步：另一主窗口完成拖拽排序 = 写 `sidebar.pinned` 到
+ *   配置 → 主进程 `config:changed` 广播 → 主窗口 A 侧边栏实时变序；
+ * - 配置变化后主进程广播 `picker:pinned-dirs-changed`（服务模式语义，
+ *   harness 与 main.ts 共用 `derivePickerInjection`）→ 打开中的选择器
+ *   实时跟随；
  * - 选择器/保存器固定条目不可拖拽（顺序只读），主窗口条目可拖拽。
  */
 const h = require('./harness.cjs');
@@ -31,25 +31,22 @@ const path = require('path');
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
-    // 写入窗口 B：跨窗口 localStorage 写入才派发 storage 事件
+    // 第二个主窗口 B：验证配置广播会同步到所有窗口
     const writer = await h.createTestWindow();
     await h.waitFor(writer, `!!document.querySelector('.sidebar')`);
-    await h.sleep(500); // 等 B 的挂载上报（空数组）完成，避免快照竞态
 
-    // 初始顺序 A, B, C
-    await h.js(writer, `localStorage.setItem('sidebar.pinned', ${json([pin(pinA), pin(pinB), pin(pinC)])}); true`);
+    // 初始顺序 A, B, C（等价于某主窗口完成一次拖拽排序，写入配置）
+    h.setConfig({ 'sidebar.pinned': [pin(pinA), pin(pinB), pin(pinC)] });
 
-    // 主窗口 A 实时收到 storage 事件并按新顺序渲染
+    // 主窗口 A/B 都实时收到 config:changed 并按新顺序渲染
     await h.waitFor(win, `${pinsOrderExpr()} === ${order([pinA, pinB, pinC])}`);
+    await h.waitFor(writer, `${pinsOrderExpr()} === ${order([pinA, pinB, pinC])}`);
     h.assert.strictEqual(
       (await h.js(win, `!!document.querySelector('.sidebar-item[data-sidebar-target="place:${pinA}"]')?.draggable`)).value,
       true,
       '主窗口固定条目应可拖拽（可排序）',
     );
-    // 等 A 的 setPinnedDirs 上报落盘（选择器创建时注入快照用）
-    await h.sleep(300);
-
-    // 打开选择器：注入当前快照顺序
+    // 打开选择器：注入当前配置顺序
     await h.js(win, `window.__pickerResult = window.electron.openPicker({ mode: 'items' }).then((p) => { window.__pickerResult = p; return p; }); true`);
     let picker = null;
     {
@@ -70,13 +67,13 @@ const path = require('path');
     );
 
     // 主窗口完成一次排序（等价于拖拽落定）：C, A, B
-    // → A 实时变序 → 快照上报 → 广播 → 打开中的选择器实时跟随
-    await h.js(writer, `localStorage.setItem('sidebar.pinned', ${json([pin(pinC), pin(pinA), pin(pinB)])}); true`);
+    // → 写配置 → 广播 → 打开中的选择器实时跟随
+    h.setConfig({ 'sidebar.pinned': [pin(pinC), pin(pinA), pin(pinB)] });
     await h.waitFor(win, `${pinsOrderExpr()} === ${order([pinC, pinA, pinB])}`);
     await h.waitFor(picker, `${pinsOrderExpr()} === ${order([pinC, pinA, pinB])}`);
 
     // 连续再排序：B, A, C —— 连续变更同样实时跟随
-    await h.js(writer, `localStorage.setItem('sidebar.pinned', ${json([pin(pinB), pin(pinA), pin(pinC)])}); true`);
+    h.setConfig({ 'sidebar.pinned': [pin(pinB), pin(pinA), pin(pinC)] });
     await h.waitFor(win, `${pinsOrderExpr()} === ${order([pinB, pinA, pinC])}`);
     await h.waitFor(picker, `${pinsOrderExpr()} === ${order([pinB, pinA, pinC])}`);
 

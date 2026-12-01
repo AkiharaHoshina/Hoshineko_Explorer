@@ -75,7 +75,9 @@ const os = require('os');
     await h.waitFor(win, `document.querySelector('.search-confirm-size')?.disabled === false`);
     await h.clickEl(win, '.search-confirm-size');
     await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/bigs.txt"]')`, { timeout: 8000 });
-    h.assert.ok(!(await h.js(win, `!!document.querySelector('.file-list-item[data-path="${dir}/as.txt"]')`)).value, '最小大小 1k 后应只显示大文件');
+    // 结果替换不是原子的：新结果先渲染、旧条目可能还在一两帧里（全量里本套
+    // 曾因此重试才过）。等**最终态**「as.txt 消失」，而不是 bigs 一出现就断言。
+    await h.waitFor(win, `!document.querySelector('.file-list-item[data-path="${dir}/as.txt"]')`, { timeout: 8000 });
 
     // ── 按格式筛选：切换模式**不**刷新（用户要求：仅确认刷新）──
     await h.selectOption(win, '.search-filter-mode', 'format');
@@ -92,7 +94,8 @@ const os = require('os');
     // 确认：按格式 txt 刷新（替换掉 size 过滤——as.txt 回来，cs.md/ds.log 被过滤）
     await h.clickEl(win, '.search-confirm-format');
     await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/sub/deep/es.txt"]')`, { timeout: 8000 });
-    h.assert.ok(!(await h.js(win, `!!document.querySelector('.file-list-item[data-path="${dir}/sub/cs.md"]')`)).value, '按格式 txt 后 .md 应被过滤');
+    // 同上：等最终态（.md 消失），不做「新结果出现即断言旧结果已消失」
+    await h.waitFor(win, `!document.querySelector('.file-list-item[data-path="${dir}/sub/cs.md"]')`, { timeout: 8000 });
 
     // ── 快捷添加：对话框列表 + 搜索框；系统无注册数据时优雅跳过 ──
     await h.clickEl(win, '.search-format-quickadd');
@@ -343,7 +346,7 @@ const os = require('os');
       })()`,
       true,
     );
-    await h.waitFor(win, `localStorage.getItem('settings.searchLimit') === '"2"'`, 5000);
+    await h.waitForConfig('settings.searchLimit', '2');
     await gotoDir(win, dir);
     await h.searchViaOmnibar(win, 'f');
     await h.waitFor(win, `!!document.querySelector('.search-filter-bar')`);
@@ -370,7 +373,7 @@ const os = require('os');
       })()`,
       true,
     );
-    await h.waitFor(win, `localStorage.getItem('settings.searchTimeout') === '"120"'`, 5000);
+    await h.waitForConfig('settings.searchTimeout', '120');
 
     // ── 无效输入「妈妈我要生了」→ 原样保存 + 视为无限制 ──
     await h.js(
@@ -388,7 +391,7 @@ const os = require('os');
       })()`,
       true,
     );
-    await h.waitFor(win, `localStorage.getItem('settings.searchLimit') === '"妈妈我要生了"'`, 5000);
+    await h.waitForConfig('settings.searchLimit', '妈妈我要生了');
     // 无限制：回文件页搜索 'f' → 4 条结果且无 capped 提示
     await gotoDir(win, dir);
     await h.searchViaOmnibar(win, 'f');
@@ -415,7 +418,7 @@ const os = require('os');
       })()`,
       true,
     );
-    await h.waitFor(win, `localStorage.getItem('settings.searchLimit') === '""'`, 5000);
+    await h.waitForConfig('settings.searchLimit', '');
   });
 
   h.finish();

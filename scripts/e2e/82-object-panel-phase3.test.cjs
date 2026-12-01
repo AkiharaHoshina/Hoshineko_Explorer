@@ -58,11 +58,11 @@ const { ipcMain } = require('electron');
     await h.waitFor(win, `!!document.querySelector('.sparkline polyline')`, { timeout: 8000 });
     await h.waitFor(win, `document.querySelector('.sparkline polyline').getAttribute('points').split(' ').length >= 2`, { timeout: 8000 });
 
-    // 设置页 → 对象面板分类 → 走势图时间范围改 30s（立即生效）
-    await h.openSettingsPage(win, `/对象面板|Object Panel/`);
-    await h.waitFor(win, `!!document.querySelector('.settings-select--compact')`, { timeout: 8000 });
-    await h.selectOption(win, '.settings-select--compact', '30');
-    await h.waitFor(win, `localStorage.getItem('settings.sparklineWindowSeconds') === '30'`, 5000);
+    // 设置页 → 导航分类（对象面板设置已并入，v3.0.1007）→ 走势图时间范围改 30s（立即生效）
+    await h.openSettingsPage(win, `/导航|Navigation/`);
+    await h.waitFor(win, `!!document.querySelector('[data-settings-row="objects-sparkline-window"] md-outlined-select')`, { timeout: 8000 });
+    await h.selectOption(win, '[data-settings-row="objects-sparkline-window"] md-outlined-select', '30');
+    await h.waitForConfig('settings.sparklineWindowSeconds', 30);
     // 回对象实例页（导航回对象面板根 → 处理器类 → 双击进入）
     await h.js(win, `(() => {
       const b = [...document.querySelectorAll('.sidebar-item')].find((x) => /对象|Objects/.test(x.textContent ?? ''));
@@ -89,13 +89,13 @@ const { ipcMain } = require('electron');
     h.assert.ok(pts.value === 30, `窗口 30s 时点数上限应为 30（实际 ${pts.value}）`);
 
     // 再进设置页：回显已应用值 30
-    await h.openSettingsPage(win, `/对象面板|Object Panel/`);
-    await h.waitFor(win, `!!document.querySelector('.settings-select--compact')`, { timeout: 8000 });
-    const sel = await h.js(win, `document.querySelector('.settings-select--compact').value`);
+    await h.openSettingsPage(win, `/导航|Navigation/`);
+    await h.waitFor(win, `!!document.querySelector('[data-settings-row="objects-sparkline-window"] md-outlined-select')`, { timeout: 8000 });
+    const sel = await h.js(win, `document.querySelector('[data-settings-row="objects-sparkline-window"] md-outlined-select').value`);
     h.assert.ok(sel.value === '30', `设置页应回显 30s（实际 ${sel.value}）`);
     // 恢复 60s（立即生效，避免污染后续用例的走势图窗口）
-    await h.selectOption(win, '.settings-select--compact', '60');
-    await h.waitFor(win, `localStorage.getItem('settings.sparklineWindowSeconds') === '60'`, 5000);
+    await h.selectOption(win, '[data-settings-row="objects-sparkline-window"] md-outlined-select', '60');
+    await h.waitForConfig('settings.sparklineWindowSeconds', 60);
   });
 
   await h.run('82c 进程类页虚拟化（真实 /proc：视口渲染 + 内部滚动）', async () => {

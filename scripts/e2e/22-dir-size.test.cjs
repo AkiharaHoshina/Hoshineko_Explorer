@@ -66,16 +66,19 @@ const h = require('./harness.cjs');
     const win = await h.createTestWindow({ argv: ['electron', h.ROOT] });
     await h.waitFor(win, `document.querySelector('.file-list-item[data-path="${h.ROOT}/node_modules"]')`);
 
-    await h.js(
-      win,
-      `localStorage.setItem('settings.calculateDirSize', JSON.stringify(false)); location.reload();`,
-    );
+    h.setConfig({ 'settings.calculateDirSize': false });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelector('.file-list-item[data-path="${h.ROOT}/node_modules"]')`);
 
     // stall 1.5s：若误发 du，stall 期内大小行会停在「计算中」而非「已禁用」
     process.env.HOSHINEKO_DU_STALL_MS = '1500';
 
-    await h.rightClickEl(win, `.file-list-item[data-path="${h.ROOT}/node_modules"]`);
+    // 先滚进视口再右键：react-window 会把视口外的行也渲染出来（overscan），
+    // 元素「存在」不等于「可点」——node_modules 在仓库顶层目录里排第 10 个
+    // 之后，1400×900 下中心点落在列表容器外，注入的右键被丢弃（曾稳定失败）。
+    const nmSel = `.file-list-item[data-path="${h.ROOT}/node_modules"]`;
+    await h.scrollIntoView(win, nmSel);
+    await h.rightClickEl(win, nmSel);
     await h.waitFor(win, `document.querySelectorAll('.context-menu md-list-item').length >= 1`);
     const clicked = await h.js(
       win,
@@ -112,18 +115,21 @@ const h = require('./harness.cjs');
     await h.waitFor(win, `document.querySelector('.file-list-item[data-path="${h.ROOT}/node_modules"]')`);
 
     // 重新开启目录大小计算（22b 写入的 settings.calculateDirSize=false
-    // 经共享 localStorage 继承到本窗口，必须复位再重载）
-    await h.js(
-      win,
-      `localStorage.setItem('settings.calculateDirSize', JSON.stringify(true)); location.reload();`,
-    );
+    // 仍留在配置里，必须复位再重载）
+    h.setConfig({ 'settings.calculateDirSize': true });
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelector('.file-list-item[data-path="${h.ROOT}/node_modules"]')`);
 
     // stall 2s + 400ms 超时：大小行应在 ~400ms 后从「计算中」变为「无法获取」
     process.env.HOSHINEKO_DU_STALL_MS = '2000';
     process.env.HOSHINEKO_DU_TIMEOUT_MS = '400';
 
-    await h.rightClickEl(win, `.file-list-item[data-path="${h.ROOT}/node_modules"]`);
+    // 先滚进视口再右键：react-window 会把视口外的行也渲染出来（overscan），
+    // 元素「存在」不等于「可点」——node_modules 在仓库顶层目录里排第 10 个
+    // 之后，1400×900 下中心点落在列表容器外，注入的右键被丢弃（曾稳定失败）。
+    const nmSel = `.file-list-item[data-path="${h.ROOT}/node_modules"]`;
+    await h.scrollIntoView(win, nmSel);
+    await h.rightClickEl(win, nmSel);
     await h.waitFor(win, `document.querySelectorAll('.context-menu md-list-item').length >= 1`);
     const clicked = await h.js(
       win,

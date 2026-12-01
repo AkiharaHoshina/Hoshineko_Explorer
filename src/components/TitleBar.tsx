@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { IconButton } from './IconButton';
-import { Icon } from './Icon';
-import { ContextMenu, type ContextMenuItem } from './ContextMenu';
-import { MarqueeText } from './MarqueeText';
+import { IconButton } from '@akiharahoshina/hoshineko-explorer-ui/icon-button';
+import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
+import { ContextMenu, type ContextMenuItem } from '@akiharahoshina/hoshineko-explorer-ui/context-menu';
+import { MarqueeText } from '@akiharahoshina/hoshineko-explorer-ui/marquee-text';
 import { t } from '../i18n';
 import './TitleBar.css';
 

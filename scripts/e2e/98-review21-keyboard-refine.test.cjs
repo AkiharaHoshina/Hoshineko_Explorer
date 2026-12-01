@@ -202,6 +202,22 @@ const { ipcMain } = require('electron');
     });
     ipcMain.removeHandler('system:privileged-auth');
     ipcMain.handle('system:privileged-auth', async () => ({ ok: true }));
+    // 假 sysfs 里没有 bl0：真 `system:write-object` handler 会立刻返回
+    // NO_DEVICE，乐观更新随即被 React 复位——滑条方向键断言就变成
+    // 「错误往返与 300 ms 采样赛跑」（实测 2/3 失败）。这里 mock 成写入
+    // 成功（与真实设备一致），既让断言确定，也能校验写出的值。
+    let brightness = 50;
+    const brightnessWrites = [];
+    ipcMain.removeHandler('system:write-object');
+    ipcMain.handle('system:write-object', async (_e, cls, _id, key, value) => {
+      if (cls === 'backlight' && key === 'brightness') {
+        const previous = brightness;
+        brightness = value;
+        brightnessWrites.push(value);
+        return { ok: true, previous, escalated: false };
+      }
+      return { ok: false, error: 'UNKNOWN_CLASS' };
+    });
     ipcMain.removeHandler('system:process-nice');
     ipcMain.handle('system:process-nice', async (_e, _p, v) => { niceVal = v; niceCalls.push(v); return { ok: true }; });
 
@@ -229,10 +245,12 @@ const { ipcMain } = require('electron');
     await h.sleep(300);
     const brightAfterRight = await h.js(win, `document.querySelector('.object-brightness-slider').shadowRoot.querySelector('input').value`);
     h.assert.strictEqual(brightAfterRight.value, '51', `背光滑条 Right 应 +1（实际 ${brightAfterRight.value}）`);
+    h.assert.deepStrictEqual(brightnessWrites, [51], 'Backlight 应把 51 写下去');
     await h.key(win, 'Left');
     await h.sleep(300);
     const brightAfterLeft = await h.js(win, `document.querySelector('.object-brightness-slider').shadowRoot.querySelector('input').value`);
     h.assert.strictEqual(brightAfterLeft.value, '50', `背光滑条 Left 应 -1（实际 ${brightAfterLeft.value}）`);
+    h.assert.deepStrictEqual(brightnessWrites, [51, 50], 'Left 应把 50 写回去');
 
     // 实例页 nice：显示优先级数值（-nice）；Right = 优先级+1 = nice-1
     await h.js(win, `(() => {

@@ -181,6 +181,8 @@ const h = require('./harness.cjs');
       return {
         top: list.scrollTop,
         itemH,
+        // 聚焦条目实际高度：长应用名会换行（48 → 56），滚动量按它算
+        activeH: ar ? ar.height : 0,
         ch: list.clientHeight,
         sh: list.scrollHeight,
         fullyVisible: ar ? ar.top >= lr.top - 1 && ar.bottom <= lr.bottom + 1 : false,
@@ -194,12 +196,20 @@ const h = require('./harness.cjs');
     h.assert.strictEqual(prev.fullyVisible, true, '初始列表项应完整可见');
     for (let i = 0; i < 40; i++) {
       await h.key(win, 'Down');
-      await h.sleep(100);
-      const cur = (await listInfo()).value;
+      // 等滚动动画落定再采样：平滑滚动期间 scrollTop 仍在变化，
+      // 固定 100ms 采样会把「动画中途值」当成一次增量（实测 60 > 52）。
+      let cur = (await listInfo()).value;
+      for (let k = 0; k < 20; k++) {
+        await h.sleep(50);
+        const next = (await listInfo()).value;
+        if (next.top === cur.top) { cur = next; break; }
+        cur = next;
+      }
       const delta = cur.top - prev.top;
+      const maxStep = Math.max(cur.itemH, cur.activeH) + 8;
       h.assert.ok(
-        delta <= cur.itemH + 2,
-        `Down 滚动增量应 ≤ 条目高度（${cur.itemH}px），实际 ${delta}px（第 ${i + 1} 次）`,
+        delta <= maxStep,
+        `Down 滚动增量应 ≤ 聚焦条目高度（${maxStep}px），实际 ${delta}px（第 ${i + 1} 次）`,
       );
       h.assert.strictEqual(cur.fullyVisible, true, `第 ${i + 1} 次 Down 后焦点项应完整可见`);
       prev = cur;

@@ -29,8 +29,6 @@ const zoneHasIconExpr = (ligature) => `Array.from(document.querySelectorAll(
   '[data-kb-zone="topbar-sort"] md-icon-button, [data-kb-zone="topbar-sort"] md-filled-icon-button, [data-kb-zone="topbar-sort"] md-tonal-icon-button, [data-kb-zone="topbar-sort"] md-outlined-icon-button',
 )).some((x) => (x.textContent || '').trim() === ${JSON.stringify(ligature)})`;
 
-const autoKeyExpr = `localStorage.getItem('settings.sortControlsAutoCollapse')`;
-
 /** 设置/清除顶栏容器 width（px 传 null 恢复自然宽度）；
  *  显式宽度而非 maxWidth——窗口本身可能被 WM 固定为窄宽（e2e 55 同款手法） */
 async function setTopbarMaxWidth(win, px) {
@@ -124,8 +122,8 @@ const BUTTONS = 'md-filled-button, md-outlined-button, md-text-button';
 
     // ── 默认关：手动模式行为不变（展开 6 按钮含把手、窄顶栏换行）──
     // useLocalStorage 首次写入才落盘，新窗口未触碰时键不存在（默认 false）
-    const defaultAuto = (await h.js(win, autoKeyExpr)).value;
-    h.assert.ok(defaultAuto === null || defaultAuto === 'false', `自动收缩默认关闭（实际 ${defaultAuto}）`);
+    const defaultAuto = h.getConfig('settings.sortControlsAutoCollapse');
+    h.assert.ok(defaultAuto === undefined || defaultAuto === false, `自动收缩默认关闭（实际 ${JSON.stringify(defaultAuto)}）`);
     await waitZoneBtnCount(win, 6);
     h.assert.ok((await h.js(win, zoneHasIconExpr('chevron_right'))).value, '默认展开态应有收起把手');
     await setTopbarMaxWidth(win, 500);
@@ -136,7 +134,7 @@ const BUTTONS = 'md-filled-button, md-outlined-button, md-text-button';
 
     // ── 设置开启（review 26 立即生效：点击即落盘） ──
     await toggleAutoRow();
-    await h.waitFor(win, `${autoKeyExpr} === 'true'`, 5000);
+    await h.waitForConfig('settings.sortControlsAutoCollapse', true);
     // 回文件视图（设置页无排序控件，顶栏断言须在文件页做）
     await h.clickPlace(win, 'home');
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`, 8000);
@@ -237,7 +235,8 @@ const BUTTONS = 'md-filled-button, md-outlined-button, md-text-button';
       })()`,
       true,
     );
-    await h.waitFor(win, `${autoKeyExpr} === 'false'`, 5000);
+    // 恢复默认 = 删键（稀疏契约），不是把默认值写回配置文件
+    await h.waitForConfig('settings.sortControlsAutoCollapse', undefined);
     // 回文件视图再断言顶栏
     await h.clickPlace(win, 'home');
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`, 8000);

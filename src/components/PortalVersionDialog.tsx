@@ -1,6 +1,6 @@
 import React from 'react';
-import { Dialog } from './Dialog';
-import { Button } from './Button';
+import { Dialog } from '@akiharahoshina/hoshineko-explorer-ui/dialog';
+import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
 import { t } from '../i18n';
 import type { PortalRuntimeInfo } from '../types/electron';
 import './PortalVersionDialog.css';

@@ -309,8 +309,10 @@ exit 0
       return true;
     })()`, true);
     await h.waitFor(win, `!!document.querySelector('.pinned-name[title="objects://storage"], .pinned-name-marquee[title="objects://storage"]')`, { timeout: 8000 });
-    const sideGoneAgain = await h.js(win, `!document.querySelector('.sidebar-item[title="objects://storage"]')`);
-    h.assert.ok(sideGoneAgain.value === true, '落到「添加」按钮上应移动并追加到仪表盘尾部');
+    // 「出现」≠「移走」：仪表盘插入与侧边栏移除是两次独立渲染，中间存在
+    // 一两帧的「两边都在」窗口（全量套件里 86e 曾因此 flake，重试才过）。
+    // 断言改为等**最终态**（侧边栏条目消失），而不是插入后立刻读。
+    await h.waitFor(win, `!document.querySelector('.sidebar-item[title="objects://storage"]')`, { timeout: 8000 });
   });
 
   const code = h.finish();

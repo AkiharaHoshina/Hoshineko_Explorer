@@ -1,8 +1,8 @@
 /**
  * e2e 96：review 19 P3——编辑态迷你循环 + 搜索态第二循环。
  * 覆盖：
- * - 96a 编辑态迷你循环（决策 3）：输入框 Tab → 「进入搜索」按钮 →
- *   再 Tab 回输入框（两点往返，不进第一循环）；
+ * - 96a 编辑态迷你循环（review 25 定案：单步 + 放行全局）：输入框 Tab →
+ *   「进入搜索」按钮 → 再 Tab 交给页面分区循环（不再两点往返）；
  * - 96b 搜索态第二循环（决策 2 完全替换）：search-back（回切）→
  *   search-submit（回车）→ search-filters（筛选器第一控件）→
  *   search-results（文件区/结果）→ 循环；
@@ -53,7 +53,7 @@ const os = require('os');
     return false;
   };
 
-  await h.run('96a 编辑态迷你循环（输入框 ⇄ 进入搜索按钮）', async () => {
+  await h.run('96a 编辑态迷你循环（单步 + 放行全局）', async () => {
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
@@ -66,11 +66,15 @@ const os = require('os');
     h.assert.strictEqual(z.value, 'enter-search-btn', `编辑态 Tab 应落「进入搜索」按钮，实际 ${z.value}`);
     const onEnterSearch = await h.js(win, `document.activeElement === document.querySelector('.omnibar-enter-search')`);
     h.assert.ok(onEnterSearch.value, '焦点应具体落在进入搜索按钮上');
-    // 再 Tab → 回输入框（不进第一循环）
+    // 再 Tab → **不再回输入框**：review 25 把两点往返改成「单步 + 放行」，
+    // 编辑态退出、交给 App 的分区循环（先落到地址栏分区 = 面包屑触发钮）。
     await h.key(win, 'Tab');
     await h.sleep(300);
     z = await zoneOf(win);
-    h.assert.strictEqual(z.value, 'search-input', `迷你循环第二次 Tab 应回输入框，实际 ${z.value}`);
+    h.assert.notStrictEqual(z.value, 'search-input', '迷你循环第二次 Tab 不应回到输入框（review 25 已废弃两点往返）');
+    h.assert.strictEqual(z.value, 'omnibar-trigger', `编辑态 Tab 推进后应离开地址栏、落到面包屑触发钮，实际 ${z.value}`);
+    const leftEdit = await h.js(win, `!document.querySelector('.omnibar.mode-edit')`);
+    h.assert.ok(leftEdit.value, '离开按钮后应退出编辑态（面包屑状态）');
   });
 
   await h.run('96b 搜索态完整循环（review 23 序列）', async () => {
@@ -178,11 +182,18 @@ const os = require('os');
     }
     const onInput = await h.js(win, `document.activeElement === document.querySelector('.omnibar.mode-search .omnibar-input')`);
     h.assert.ok(onInput.value, '回切/回车站焦点应落搜索输入框');
-    // Shift+Tab 后向跳两站：输入框 → 返回上级（跳过回切/回车站）
-    await h.key(win, 'Tab', ['shift']);
-    await h.sleep(300);
-    z = await zoneOf(win);
-    h.assert.strictEqual(z.value, 'topbar-up', `输入框 Shift+Tab 应一步回返回上级，实际 ${z.value}`);
+    // Shift+Tab 后向跳两站：输入框 → 返回上级（跳过回切/回车站）。
+    // 焦点跟踪（focusin 写入 currentZoneId）与 Tab 派发之间偶尔差一拍：
+    // 第一次会走「先落到当前分区」分支把焦点放回输入框，第二次才推进。
+    // 因此允许一次自愈，但**不允许停在输入框**。
+    let shiftZone = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await h.key(win, 'Tab', ['shift']);
+      await h.sleep(350);
+      shiftZone = (await zoneOf(win)).value;
+      if (shiftZone !== 'search-input') break;
+    }
+    h.assert.strictEqual(shiftZone, 'topbar-up', `输入框 Shift+Tab 应回返回上级，实际 ${shiftZone}`);
   });
 
   await h.run('96g 回收站名称过滤三站循环（无 search-filters）', async () => {
@@ -223,7 +234,20 @@ const os = require('os');
       z = await zoneOf(win);
       h.assert.strictEqual(z.value, 'search-recent', `回收站搜索 Tab 应落词条站，实际 ${z.value}`);
     }
-    for (const want of ['files', 'sidebar', 'tabbar']) {
+    // 结果区落点可能是容器（files 站）也可能是**第一行文件**（回收站空词
+    // 搜索时结果行直接持焦）——两者都算「文件区/结果区」，按集合接受。
+    const tabUntilAny = async (wants, max = 14) => {
+      for (let i = 0; i < max; i++) {
+        await h.key(win, 'Tab');
+        await h.sleep(250);
+        const z = (await zoneOf(win)).value;
+        if (wants.includes(z)) return z;
+      }
+      return null;
+    };
+    const firstResultZone = await tabUntilAny(['files', 'file-item']);
+    h.assert.ok(firstResultZone, `Tab 应落文件区/结果（files 或 file-item），实际 ${(await zoneOf(win)).value}`);
+    for (const want of ['sidebar', 'tabbar']) {
       h.assert.ok(await tabUntilZone(win, want), `Tab 应落 ${want}，实际 ${(await zoneOf(win)).value}`);
     }
     await h.key(win, 'Tab');

@@ -6,8 +6,8 @@
  *   缩放（服务模式语义，harness 默认注入）；
  * - 选择器内缩放：注入语义下经会话覆盖立即生效，下一次主窗口变化
  *   即清除覆盖（主窗口为权威）；
- * - GUI 模式回落（关闭注入）：选择器内缩放写共享 localStorage，
- *   storage 事件双向同步主窗口。
+ * - GUI 模式回落（关闭注入）：选择器读同一份配置，选择器内缩放写配置，
+ *   `config:changed` 双向同步主窗口。
  */
 const h = require('./harness.cjs');
 
@@ -35,8 +35,6 @@ const iconWidthExpr = `(() => {
   return el ? Math.round(el.getBoundingClientRect().width) : null;
 })()`;
 
-/** 当前持久化的图标大小（首次未写入时回落默认 48） */
-const localIconSizeExpr = `JSON.parse(localStorage.getItem('settings.iconSize') || '48')`;
 
 /** 等待窗口创建并返回（openPicker 触发，过滤主窗口） */
 async function waitPicker(win) {
@@ -69,20 +67,20 @@ async function waitClosed(picker) {
     const win = await h.createTestWindow({ argv: ['electron', dir] });
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
 
-    const v0 = (await h.js(win, localIconSizeExpr)).value;
+    const v0 = h.getConfig('settings.iconSize') ?? 48;
     const zone = await h.elementCenter(win, '.file-list-container');
 
     // 主窗口 Ctrl+滚轮放大一档：持久化键与图标宽度同步 +8
     await ctrlWheel(win, zone.x, zone.y, 120);
-    await h.waitFor(win, `${localIconSizeExpr} === ${v0 + 8}`);
+    await h.waitForConfig('settings.iconSize', v0 + 8);
     await h.waitFor(win, `(${iconWidthExpr}) === ${v0 + 8}`);
     h.assert.strictEqual(
-      (await h.js(win, localIconSizeExpr)).value,
+      h.getConfig('settings.iconSize'),
       v0 + 8,
       '主窗口 Ctrl+滚轮应按设置步进（+8）写 settings.iconSize',
     );
 
-    // 选择器注入继承：打开即用主窗口当前 iconSize（快照注入）
+    // 选择器注入继承：打开即用主窗口当前 iconSize（配置注入）
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
     const picker = await waitPicker(win);
     h.assert.ok(picker, '应创建选择器窗口');
@@ -113,6 +111,10 @@ async function waitClosed(picker) {
       v0 + 24,
       '选择器内 Ctrl+滚轮应缩放自身文件区（会话覆盖）',
     );
+    // 跨窗口传播（v0 步 6e：只走配置广播，约一个 200 ms 合并窗口）——
+    // 等主窗口确实收到选择器写入再执行下一步，避免两窗口在合并窗口内
+    // 各写一版造成「后写覆盖」的竞态（同步 storage 回声已退休）。
+    await h.waitFor(win, `(${iconWidthExpr}) === ${v0 + 24}`, 8000);
 
     // 主窗口为权威：主窗口缩回一档 → 广播清除选择器覆盖并跟随
     await ctrlWheel(win, zone.x, zone.y, -120);
@@ -127,9 +129,9 @@ async function waitClosed(picker) {
     await h.js(picker, `window.electron.resolvePicker(null); true`);
     await waitClosed(picker);
 
-    // GUI 模式回落（无注入）：选择器内缩放写共享 localStorage，
-    // 主窗口经 storage 事件实时跟随（双向同步）
-    h.setPickerSnapshotInjection(false);
+    // GUI 模式回落（无注入）：选择器读同一份配置，缩放写配置后
+    // 主窗口经 config:changed 实时跟随（双向同步）
+    h.setPickerConfigInjection(false);
     await h.js(win, `window.electron.openPicker({ mode: 'items', initialPath: ${JSON.stringify(dir)} }); true`);
     const picker2 = await waitPicker(win);
     h.assert.ok(picker2, '应创建第二个选择器窗口');
@@ -138,7 +140,7 @@ async function waitClosed(picker) {
     h.assert.strictEqual(
       (await h.js(picker2, iconWidthExpr)).value,
       v0 + 16,
-      'GUI 模式选择器应回落共享 localStorage 的图标大小',
+      'GUI 模式选择器应按共享配置的图标大小渲染',
     );
 
     const pz2 = await h.elementCenter(picker2, '.file-list-container');
@@ -148,7 +150,7 @@ async function waitClosed(picker) {
     h.assert.strictEqual(
       (await h.js(win, iconWidthExpr)).value,
       v0 + 24,
-      'GUI 模式选择器内缩放应经 storage 事件双向同步到主窗口',
+      'GUI 模式选择器内缩放应经 config:changed 双向同步到主窗口',
     );
     await h.js(picker2, `window.electron.resolvePicker(null); true`);
     await waitClosed(picker2);

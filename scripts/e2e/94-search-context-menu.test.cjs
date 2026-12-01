@@ -210,9 +210,15 @@ const { ipcMain, clipboard } = require('electron');
     })()`, { timeout: 8000 });
     const keptPath = await h.js(win, `document.querySelector('.sidebar-item[title=${JSON.stringify(searchUrl)}]')?.getAttribute('title') ?? ''`);
     h.assert.strictEqual(keptPath.value, searchUrl, '重命名后固定项 url 应不变');
-    // localStorage 落盘：名称改、路径不变
-    const stored = await h.js(win, `JSON.parse(localStorage.getItem('sidebar.pinned') || '[]').find((p) => p.path === ${JSON.stringify(searchUrl)}) ?? null`);
-    h.assert.ok(stored.value && stored.value.name === 'my-search', `localStorage 名称应已改（实际：${JSON.stringify(stored.value)}）`);
+    // 配置落盘：名称改、路径不变（写入经 200 ms 合并，轮询等待）
+    const stored = await h.waitForConfigWhere(
+      'sidebar.pinned',
+      (pins) => (pins ?? []).some((p) => p.path === searchUrl && p.name === 'my-search'),
+      8000,
+      '重命名应写入配置',
+    );
+    const renamed = (stored ?? []).find((p) => p.path === searchUrl);
+    h.assert.ok(renamed && renamed.name === 'my-search', `配置里的名称应已改（实际：${JSON.stringify(renamed)}）`);
 
     // 打开菜单项：导航回搜索态
     await openPinMenu(win, searchUrl);
@@ -274,7 +280,7 @@ const { ipcMain, clipboard } = require('electron');
     const objInput = await h.js(win, `document.querySelector('.omnibar.mode-search .omnibar-input')?.value ?? ''`);
     h.assert.strictEqual(objInput.value, 'myproc', '点击对象搜索固定项应恢复对象搜索');
 
-    // 清理：取消固定（防跨 run 残留——本文件内窗口共享 localStorage）
+    // 清理：取消固定（防跨 run 残留——本文件内窗口共享配置）
     await openPinMenu(win, objUrl);
     h.assert.ok((await clickMenuItem(win, UNPIN_RE.source)).value, '应能取消固定对象搜索条目');
     await h.waitFor(win, `!document.querySelector('.sidebar-item[title=${JSON.stringify(objUrl)}]')`, { timeout: 8000 });

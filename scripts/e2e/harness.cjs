@@ -1,7 +1,7 @@
 /**
  * e2e 测试公共 harness。
  *
- * 以 `npx electron scripts/e2e/<name>.test.cjs` 方式运行（Electron 自身
+ * 以 `pnpm exec electron scripts/e2e/<name>.test.cjs` 方式运行（Electron 自身
  * 即测试框架）：加载真实构建产物（dist/index.html + dist-electron/preload.js），
  * 用 sendInputEvent 模拟鼠标/键盘、executeJavaScript 读取/操作页面状态、
  * node:assert 断言。不引入任何测试框架依赖。
@@ -37,7 +37,8 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const assert = require('assert');
-const { execFileSync } = require('child_process');
+const util = require('util');
+const { execFileSync, spawnSync } = require('child_process');
 const { createReadStream } = require('fs');
 const { Readable } = require('stream');
 
@@ -81,8 +82,33 @@ function parseRangeHeader(header, size) {
   return { start, end };
 }
 
+/**
+ * 配置写入助手（`h.setConfig` / `h.unsetConfig` 的实现，setupApp 时装配）。
+ * @type {null | ((patch: Record<string, unknown>) => void)}
+ */
+let setConfigImpl = null;
+/** @type {null | ((keys: string[]) => void)} */
+let unsetConfigImpl = null;
+
 /** 所有测试窗口集合（getWindows 供窗口级广播 handler 使用） */
 const windows = new Set();
+
+/**
+ * 最近创建的测试窗口（失败工件/诊断快照用：`h.run` 不知道具体用例用了哪个窗口）。
+ * @type {Electron.BrowserWindow|null}
+ */
+let lastCreatedWindow = null;
+
+/**
+ * 用例筛选（`--only <子串>` 或 `HOSHINEKO_E2E_ONLY`）：
+ * 只跑名字包含该子串的 `h.run`，便于单条迭代（00 秒级反馈，而不是整文件 40s）。
+ * @type {string|null}
+ */
+const ONLY_FILTER = (() => {
+  const i = process.argv.indexOf('--only');
+  if (i >= 0 && process.argv[i + 1]) return process.argv[i + 1];
+  return process.env.HOSHINEKO_E2E_ONLY || null;
+})();
 /** 每窗口启动路径（app:get-startup-path，与 main.ts 同步） */
 const startupPathByWindow = new WeakMap();
 /** 每窗口启动定位提示（FileManager1 ShowItems/ShowItemProperties，与 main.ts 同步） */
@@ -93,78 +119,44 @@ const pickerConfigByWindow = new WeakMap();
 const watchListenersByWindow = new WeakMap();
 /** 设备卸载/弹出前的释放回调记录（与 main.ts 的 releaseDevicePins 同位置接线） */
 const releasePinCalls = [];
-/** 固定项快照缓存与文件（与 main.ts 的 app:set-pinned-dirs / loadPinnedSnapshot 同步） */
-let pinnedSnapshotCache = null;
-const pinnedSnapshotFile = () => path.join(app.getPath('userData'), 'sidebar-pinned.json');
-/** 选择器显示偏好快照缓存与文件（与 main.ts 的 app:set-picker-view-prefs 同步） */
-let pickerViewPrefsCache = null;
-const pickerViewPrefsFile = () => path.join(app.getPath('userData'), 'picker-prefs.json');
-/** 选择器设置快照缓存与文件（与 main.ts 的 app:set-picker-settings 同步，确认时同步组） */
-let pickerSettingsCache = null;
-const pickerSettingsFile = () => path.join(app.getPath('userData'), 'picker-settings.json');
-/** 主题快照缓存与文件（与 main.ts 的 app:set-theme-snapshot / loadThemeSnapshot 同步） */
-let themeSnapshotCache = null;
-const themeSnapshotFile = () => path.join(app.getPath('userData'), 'theme-snapshot.json');
 /**
- * 选择器快照注入开关（默认 true = 服务模式语义）：置 false 模拟真实
- * main.ts 的 GUI 模式——选择器不注入快照，回落共享 session 的
- * localStorage（e2e 43 测此路径）。
+ * 选择器配置注入开关（默认 true = 服务模式语义）：置 false 模拟真实
+ * main.ts 的 GUI 模式——选择器不注入配置，回落共享 session 的
+ * localStorage（e2e 43/50/51/54 测此路径）。
+ *
+ * v0 步 6d 起注入源是配置存储（`derivePickerInjection`，与 main.ts 同一
+ * 模块），不再有快照文件。
  */
-let injectPickerSnapshots = true;
-/** 设置选择器快照注入开关（须在创建选择器窗口前调用） */
-function setPickerSnapshotInjection(enabled) {
-  injectPickerSnapshots = Boolean(enabled);
+let injectPickerConfig = true;
+/** 设置选择器配置注入开关（须在创建选择器窗口前调用） */
+function setPickerConfigInjection(enabled) {
+  injectPickerConfig = Boolean(enabled);
 }
 
 /**
- * 校验选择器设置快照（与 main.ts sanitizePickerSettings 同步）：
- * 任一字段非法则整体丢弃返回 null（不注入）。locale 可选（老版本
- * 快照无该字段仍可用）：'auto' 或 `xx-XX` 形态。
+ * harness 的配置存储（registerIpc 内创建）：选择器注入了哪些字段从这里
+ * 派生，和真实 main.ts 用同一个 `config/pickerInjection.js`。
+ *
+ * @type {null | { snapshot: () => any, get: (key: string) => unknown }}
  */
-function sanitizePickerSettings(input) {
-  const it = (input ?? {}) || {};
-  if (typeof it.searchGroupByDir !== 'boolean') return null;
-  if (typeof it.showFullPathTitle !== 'boolean') return null;
-  const settings = {
-    searchGroupByDir: it.searchGroupByDir,
-    showFullPathTitle: it.showFullPathTitle,
-  };
-  if (it.locale !== undefined) {
-    if (typeof it.locale !== 'string' || !/^(auto|[a-z]{2}-[A-Z]{2})$/.test(it.locale)) return null;
-    settings.locale = it.locale;
-  }
-  return settings;
-}
+let harnessConfigStore = null;
 
 /**
- * 校验主题快照（与 main.ts sanitizeThemeSnapshot 同步）：任一字段非法
- * 则整体丢弃返回 null（不注入）。
+ * 服务模式配置快照模拟（v0 步 6b）：置 true 后新建窗口的 preload 会拿到
+ * `restricted: true` + 选择器白名单子集（与 main.ts 的 SERVICE_ONLY_MODE 一致）。
+ * 须在创建目标窗口之前调用（快照在 preload 顶层只取一次）。
+ *
+ * @type {boolean}
  */
-function sanitizeThemeSnapshot(input) {
-  const it = (input ?? {}) || {};
-  const darkMode = it.darkMode;
-  if (darkMode !== null && typeof darkMode !== 'boolean') return null;
-  const cfg = it.config;
-  if (cfg === null) return { config: null, darkMode };
-  if (typeof cfg !== 'object') return null;
-  const KINDS = new Set(['preset', 'custom', 'wallpaper', 'matugen']);
-  if (typeof cfg.kind !== 'string' || !KINDS.has(cfg.kind)) return null;
-  const config = { kind: cfg.kind };
-  for (const f of ['seed', 'presetId', 'wallpaperPath', 'matugenPath', 'scheme']) {
-    if (cfg[f] !== undefined) {
-      if (typeof cfg[f] !== 'string') return null;
-      config[f] = cfg[f];
-    }
-  }
-  if (cfg.wallpaperSource !== undefined) {
-    if (cfg.wallpaperSource !== 'auto' && cfg.wallpaperSource !== 'pick') return null;
-    config.wallpaperSource = cfg.wallpaperSource;
-  }
-  if (cfg.contrast !== undefined) {
-    if (typeof cfg.contrast !== 'number' || !Number.isFinite(cfg.contrast)) return null;
-    config.contrast = cfg.contrast;
-  }
-  return { config, darkMode };
+let restrictedConfigSnapshot = false;
+
+/**
+ * 设置「服务模式配置快照」模拟开关。
+ *
+ * @param {boolean} enabled - 是否只下发白名单子集
+ */
+function setRestrictedConfigSnapshot(enabled) {
+  restrictedConfigSnapshot = Boolean(enabled);
 }
 
 /**
@@ -201,7 +193,11 @@ async function setupApp() {
   // 同一 userData；缺省仍为临时随机目录（进程级隔离）
   const userData = process.env.HOSHINEKO_E2E_USER_DATA
     ? process.env.HOSHINEKO_E2E_USER_DATA
-    : fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-e2e-'));
+    : (() => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-e2e-'));
+      tempDirs.push(dir);
+      return dir;
+    })();
   app.setPath('userData', userData);
   // 沙箱 portal 配置目录：开发者机可能装有真实的 hoshineko.portal
   // （且无版本文件），启动版本检查会弹「版本不一致」弹窗干扰用例——
@@ -213,6 +209,19 @@ async function setupApp() {
     process.env.HOSHINEKO_PORTALS_DIR = path.join(userData, 'e2e-portals');
   }
   app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+  /**
+   * 关掉 Chromium 的「遮挡/后台窗口降级」启发式。
+   *
+   * 多窗口 e2e（以及 `mutter --headless` 下 minimize 过的窗口）会被判定为
+   * 被遮挡/后台化，Chromium 随即**停止为该窗口产出帧**——定时器照常，但
+   * `requestAnimationFrame` 与 `ResizeObserver` 双双静默。表现为
+   * `react-virtualized-auto-sizer` 永远测到 0 尺寸（`<div data-auto-sizer>`
+   * 无子节点）、文件列表空白，且窗口 resize 也不自愈（e2e 105b、15 实测）。
+   * 真实桌面上窗口重新可见会自行恢复，e2e 里必须关掉这段启发式，
+   * 否则「先开的窗口被后开的窗口盖住」就会随机失败。
+   */
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
   // 全局看门狗：任一环节挂起（如 Wayland 合成器竞态导致 whenReady 不落定）
   // 时强制退出，避免测试进程无限期静默挂住
   if (!watchdogArmed) {
@@ -277,6 +286,165 @@ function registerIpc() {
   });
 
   const { startWatching, stopWatching } = require(path.join(DIST_ELECTRON, 'fsWatcher.js'));
+
+  // 配置存储（v0 步 2–4，与 main.ts 的 config:snapshot / config:diagnostics /
+  // config:migrate / config:set（含 config:changed 广播）同步）：
+  // **preload 顶层会 sendSync('config:snapshot')**，
+  // 缺这个 handler 会让窗口创建直接挂死。目录固定指向沙箱
+  // （HOSHINEKO_E2E_CONFIG_DIR 可覆盖），绝不碰真实 ~/.config。
+  const configDir = process.env.HOSHINEKO_E2E_CONFIG_DIR
+    || path.join(app.getPath('userData'), 'config');
+  harnessConfigStore = require(path.join(DIST_ELECTRON, 'configStore.js'))
+    .createConfigStore({ dir: configDir });
+  const configStore = harnessConfigStore;
+  /**
+   * 模拟 main.ts 服务模式的配置监听（`startConfigWatcher` 的 onChange）：
+   * 配置变化后把派生字段广播给所有窗口，打开中的选择器/保存器实时跟随。
+   * 与真实逻辑共用 `derivePickerInjection`，不做手工副本。
+   */
+  const broadcastPickerConfig = () => {
+    // GUI 模式模拟（injectPickerConfig=false）：真实 main.ts 只在服务模式
+    // 广播 picker:*（GUI 的选择器与主窗口共享 session，靠 config:changed /
+    // storage 同步），这里同样不发。
+    if (!injectPickerConfig) return;
+    const { derivePickerInjection } = require(path.join(DIST_ELECTRON, 'config/pickerInjection.js'));
+    const fields = derivePickerInjection(configStore.snapshot(), configStore);
+    for (const win of getWindows()) {
+      if (win.isDestroyed()) continue;
+      win.webContents.send('picker:pinned-dirs-changed', fields.pinnedDirs ?? []);
+      win.webContents.send('picker:view-prefs-changed', fields.viewPrefs ?? null);
+      win.webContents.send('picker:theme-changed', fields.theme ?? null);
+      win.webContents.send('picker:settings-changed', fields.settings ?? null);
+    }
+  };
+  ipcMain.on('config:snapshot', (event) => {
+    // 服务模式模拟（v0 步 6b）：只下发选择器白名单子集，restricted=true
+    if (restrictedConfigSnapshot) {
+      const { buildPickerConfigValues } = require(
+        path.join(DIST_ELECTRON, 'config/pickerAllowlist.js'),
+      );
+      event.returnValue = {
+        status: 'fresh',
+        revision: 0,
+        values: buildPickerConfigValues(configStore),
+        restricted: true,
+      };
+      return;
+    }
+    const snap = configStore.snapshot();
+    // 与 main.ts 同步：把合并队列里未落盘的写并入快照（新窗口首帧用）
+    event.returnValue = Object.keys(pendingConfigPatch).length === 0
+      ? snap
+      : { ...snap, values: Object.freeze({ ...snap.values, ...pendingConfigPatch }) };
+  });
+  ipcMain.handle('config:diagnostics', () => configStore.diagnostics());
+  ipcMain.handle('config:migrate', (_event, legacy) => {
+    if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+      return { ok: false, code: 'INVALID_PAYLOAD' };
+    }
+    return configStore.migrate(legacy);
+  });
+  // preload 建窗时的同步迁移（与 main.ts 的 config:migrate-sync 同步）
+  ipcMain.on('config:migrate-sync', (event, legacy) => {
+    if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+      event.returnValue = { ok: false, code: 'INVALID_PAYLOAD' };
+      return;
+    }
+    event.returnValue = configStore.migrate(legacy);
+  });
+  // 恢复默认：删除所有 settings 键（与 main.ts 的 config:reset-settings 同步）
+  const { CONFIG_KEYS } = require(path.join(DIST_ELECTRON, 'config/schema.js'));
+  // 种配置助手：走真实 store 校验与广播（等价于「用户上次会话改过这个键」）
+  setConfigImpl = (patch) => {
+    const result = configStore.set(patch);
+    if (!result.ok) throw new Error(`setConfig 失败：${JSON.stringify(result)}`);
+    broadcastPatch(patch, result.revision);
+    broadcastPickerConfig();
+  };
+  unsetConfigImpl = (keys) => {
+    const result = configStore.unset(keys);
+    if (!result.ok) throw new Error(`unsetConfig 失败：${JSON.stringify(result)}`);
+    for (const win of getWindows()) {
+      if (win.isDestroyed()) continue;
+      for (const key of keys) {
+        win.webContents.send('config:changed', { key, removed: true, revision: result.revision });
+      }
+    }
+    broadcastPickerConfig();
+  };
+  ipcMain.handle('config:reset-settings', () => {
+    flushConfigWrites();
+    const keys = Object.keys(CONFIG_KEYS).filter((key) => CONFIG_KEYS[key].part === 'settings');
+    const present = keys.filter((key) => configStore.has(key));
+    const result = configStore.unset(keys);
+    if (result.ok) {
+      for (const win of getWindows()) {
+        if (win.isDestroyed()) continue;
+        for (const key of present) {
+          win.webContents.send('config:changed', { key, removed: true, revision: result.revision });
+        }
+      }
+      broadcastPickerConfig();
+    }
+    return result;
+  });
+  // 写入入口 + 单键广播（与 main.ts 的 config:set / config:changed 同步）
+  //
+  // 200 ms 合并窗口同样照搬：e2e 124b 断言的正是「同一窗口内多次写入只产生
+  // 一个 revision」，harness 若不合并就测不到真实行为。
+  const CONFIG_WRITE_MERGE_MS = 200;
+  let pendingConfigPatch = {};
+  let pendingConfigResolvers = [];
+  let configFlushTimer = null;
+  const broadcastPatch = (patch, revision) => {
+    for (const win of getWindows()) {
+      if (win.isDestroyed()) continue;
+      for (const [key, value] of Object.entries(patch)) {
+        win.webContents.send('config:changed', { key, value, revision });
+      }
+    }
+  };
+  const flushConfigWrites = () => {
+    if (configFlushTimer) {
+      clearTimeout(configFlushTimer);
+      configFlushTimer = null;
+    }
+    const patch = pendingConfigPatch;
+    const resolvers = pendingConfigResolvers;
+    pendingConfigPatch = {};
+    pendingConfigResolvers = [];
+    if (Object.keys(patch).length === 0) {
+      const idle = { ok: true, revision: configStore.snapshot().revision };
+      for (const resolve of resolvers) resolve(idle);
+      return idle;
+    }
+    const result = configStore.set(patch);
+    if (result.ok) {
+      broadcastPatch(patch, result.revision);
+      broadcastPickerConfig();
+    }
+    for (const resolve of resolvers) resolve(result);
+    return result;
+  };
+  ipcMain.handle('config:set', (_event, patch, expectedRevision) => {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      return { ok: false, code: 'INVALID_PAYLOAD' };
+    }
+    if (typeof expectedRevision === 'number') {
+      flushConfigWrites();
+      const result = configStore.set(patch, expectedRevision);
+      if (result.ok) {
+        broadcastPatch(patch, result.revision);
+        broadcastPickerConfig();
+      }
+      return result;
+    }
+    Object.assign(pendingConfigPatch, patch);
+    return new Promise((resolve) => {
+      pendingConfigResolvers.push(resolve);
+      if (!configFlushTimer) configFlushTimer = setTimeout(flushConfigWrites, CONFIG_WRITE_MERGE_MS);
+    });
+  });
 
   // ── 以下与 main.ts 顶层直接注册的 handler 一一对应 ──
   ipcMain.handle('theme:get-css', async (_e, customPath) => {
@@ -345,111 +513,6 @@ function registerIpc() {
   ipcMain.handle('picker:get-config', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return win ? (pickerConfigByWindow.get(win) ?? null) : null;
-  });
-
-  // 与 main.ts 的 app:set-pinned-dirs 同步：GUI 渲染进程上报固定项，
-  // 内存缓存 + 原子落盘快照，供选择器窗口注入（见 createTestWindow）
-  ipcMain.handle('app:set-pinned-dirs', async (_event, input) => {
-    const dirs = Array.isArray(input)
-      ? input
-          .filter((it) => it && typeof it.path === 'string' && it.path.startsWith('/') && typeof it.name === 'string')
-          .map((it) => ({ name: it.name.slice(0, 255), path: it.path, isDir: it.isDir === true }))
-          .slice(0, 100)
-      : [];
-    pinnedSnapshotCache = dirs;
-    try {
-      const tmp = `${pinnedSnapshotFile()}.tmp`;
-      await fs.promises.writeFile(tmp, JSON.stringify(dirs), 'utf-8');
-      await fs.promises.rename(tmp, pinnedSnapshotFile());
-    } catch {
-      /* 写快照失败：仅影响固定项注入，不阻塞测试 */
-    }
-    // 模拟 main.ts 服务模式的快照实时监听（startSnapshotWatcher）：
-    // GUI 改动即广播到所有窗口（打开中的选择器/保存器实时跟随）
-    for (const w of windows) {
-      if (!w.isDestroyed()) w.webContents.send('picker:pinned-dirs-changed', dirs);
-    }
-  });
-
-  // 与 main.ts 的 app:set-picker-view-prefs 同步：GUI 渲染进程上报
-  // 选择器只读显示偏好（视图模式/分类/排序等，立即同步组），
-  // 内存缓存 + 原子落盘快照
-  ipcMain.handle('app:set-picker-view-prefs', async (_event, input) => {
-    const it = (input ?? {}) || {};
-    const valid =
-      (it.viewMode === 'grid' || it.viewMode === 'list') &&
-      typeof it.iconSize === 'number' &&
-      typeof it.showHiddenFiles === 'boolean' &&
-      typeof it.filledIcons === 'boolean' &&
-      typeof it.marqueeEnabled === 'boolean' &&
-      (it.sortBy === 'name' || it.sortBy === 'size' || it.sortBy === 'date') &&
-      (it.sortOrder === 'asc' || it.sortOrder === 'desc') &&
-      typeof it.groupingEnabled === 'boolean' &&
-      // 与 main.ts sanitizePickerViewPrefs 同步：可选向后兼容旧快照
-      (it.sortControlsCollapsed === undefined || typeof it.sortControlsCollapsed === 'boolean') &&
-      (it.sortControlsAutoCollapse === undefined || typeof it.sortControlsAutoCollapse === 'boolean');
-    pickerViewPrefsCache = valid
-      ? {
-          viewMode: it.viewMode,
-          iconSize: Math.min(128, Math.max(16, Math.round(it.iconSize))),
-          showHiddenFiles: it.showHiddenFiles,
-          filledIcons: it.filledIcons,
-          marqueeEnabled: it.marqueeEnabled,
-          sortBy: it.sortBy,
-          sortOrder: it.sortOrder,
-          groupingEnabled: it.groupingEnabled,
-          sortControlsCollapsed: it.sortControlsCollapsed ?? false,
-          sortControlsAutoCollapse: it.sortControlsAutoCollapse ?? false,
-        }
-      : null;
-    try {
-      const tmp = `${pickerViewPrefsFile()}.tmp`;
-      await fs.promises.writeFile(tmp, JSON.stringify(pickerViewPrefsCache ?? {}), 'utf-8');
-      await fs.promises.rename(tmp, pickerViewPrefsFile());
-    } catch {
-      /* 写快照失败：仅影响偏好注入，不阻塞测试 */
-    }
-    // 模拟 main.ts 服务模式的快照实时监听（startSnapshotWatcher）：
-    // GUI 改动即广播到所有窗口（打开中的选择器/保存器实时跟随）
-    for (const w of windows) {
-      if (!w.isDestroyed()) w.webContents.send('picker:view-prefs-changed', pickerViewPrefsCache);
-    }
-  });
-
-  // 与 main.ts 的 app:set-theme-snapshot 同步：GUI 渲染进程上报主题
-  // （settings.theme + settings.darkMode），内存缓存 + 原子落盘快照，
-  // 供选择器窗口注入（见 createTestWindow），并广播实时跟随
-  ipcMain.handle('app:set-theme-snapshot', async (_event, input) => {
-    themeSnapshotCache = sanitizeThemeSnapshot(input);
-    try {
-      const tmp = `${themeSnapshotFile()}.tmp`;
-      await fs.promises.writeFile(tmp, JSON.stringify(themeSnapshotCache ?? {}), 'utf-8');
-      await fs.promises.rename(tmp, themeSnapshotFile());
-    } catch {
-      /* 写快照失败：仅影响主题注入，不阻塞测试 */
-    }
-    // 模拟 main.ts 服务模式的快照实时监听（startSnapshotWatcher）
-    for (const w of windows) {
-      if (!w.isDestroyed()) w.webContents.send('picker:theme-changed', themeSnapshotCache);
-    }
-  });
-
-  // 与 main.ts 的 app:set-picker-settings 同步：GUI 渲染进程在设置
-  // 按下确定/退出时上报选择器设置（确认时同步组，如搜索分类），
-  // 内存缓存 + 原子落盘快照，供选择器窗口注入，并广播实时跟随
-  ipcMain.handle('app:set-picker-settings', async (_event, input) => {
-    pickerSettingsCache = sanitizePickerSettings(input);
-    try {
-      const tmp = `${pickerSettingsFile()}.tmp`;
-      await fs.promises.writeFile(tmp, JSON.stringify(pickerSettingsCache ?? {}), 'utf-8');
-      await fs.promises.rename(tmp, pickerSettingsFile());
-    } catch {
-      /* 写快照失败：仅影响设置注入，不阻塞测试 */
-    }
-    // 模拟 main.ts 服务模式的快照实时监听（startSnapshotWatcher）
-    for (const w of windows) {
-      if (!w.isDestroyed()) w.webContents.send('picker:settings-changed', pickerSettingsCache);
-    }
   });
 
   // 与 main.ts 的 app:ensure-launcher-entry 同一接线：核心逻辑在
@@ -597,13 +660,53 @@ function resolveStartupPath(argv) {
  * argv 最后一个参数为存在的目录/文件时作为启动路径（与 main.ts 一致）；
  * picker=true 时以 `?mode=picker` 加载选择器界面并登记配置。
  *
- * 快照注入开关（injectPickerSnapshots，默认 true）：真实 main.ts 只在
- * 服务模式（--portal/--filemanager1）注入快照，GUI 模式选择器共享
+ * 配置注入开关（injectPickerConfig，默认 true）：真实 main.ts 只在
+ * 服务模式（--portal/--filemanager1）注入配置，GUI 模式选择器共享
  * session 走 localStorage 回落（见 FilePicker 的 localSearchGroupByDir /
  * localShowFullPathTitle）。harness 无服务模式进程，默认按服务模式语义
- * 注入（e2e 32/33/40/41 覆盖该链路）；测 GUI 模式回落用
- * `h.setPickerSnapshotInjection(false)` 关闭注入（e2e 43）。
+ * 注入（与 main.ts 共用 `config/pickerInjection.js`）；测 GUI 模式回落用
+ * `h.setPickerConfigInjection(false)` 关闭注入（e2e 43/50/51/54）。
  */
+/**
+ * 把本测试进程的窗口挪到 niri 的**隐藏工作区**（niri 专用，可选）。
+ *
+ * 目的：跑全量 e2e 时窗口不要占着用户的桌面（一轮 20 分钟、124 个窗口）。
+ * 由 `HOSHINEKO_E2E_HIDDEN_WS=1` 开启（仅 niri 生效：需要 `NIRI_SOCKET` 与
+ * `niri` CLI）。实现要点：
+ * - 按 PID 认领窗口（测试窗口都属于本测试进程，不依赖标题/app_id）；
+ * - 目标工作区 id 缓存；工作区空掉会被 niri 自动回收，下次重新在末尾 +1 建一个；
+ * - `--focus false`：焦点留在用户原工作区，不把用户视角拽走；
+ * - niri 不可用/命令失败时静默跳过（不影响用例，只是窗口会留在桌面）。
+ */
+let hiddenWorkspaceId = null;
+
+function parkE2EWindows() {
+  if (process.env.HOSHINEKO_E2E_HIDDEN_WS !== '1' || !process.env.NIRI_SOCKET) return;
+  try {
+    const run = (args) => spawnSync('niri', ['msg', ...args], { encoding: 'utf-8', timeout: 3000 });
+    const workspaces = JSON.parse(run(['--json', 'workspaces']).stdout || '[]');
+    const allWindows = JSON.parse(run(['--json', 'windows']).stdout || '[]');
+    const before = allWindows.filter((w) => w.pid === process.pid);
+    if (before.length === 0) return;
+    let target = workspaces.find((w) => w.id === hiddenWorkspaceId);
+    if (!target) {
+      // 目标 = 序号最大的工作区；若它已有窗口（是用户在用的）则再往后建一个
+      const maxIdx = workspaces.reduce((m, w) => Math.max(m, w.idx ?? 0), 0);
+      const last = workspaces.find((w) => w.idx === maxIdx);
+      const occupied = new Set(allWindows.map((w) => w.workspace_id));
+      const idx = last && !occupied.has(last.id) ? maxIdx : maxIdx + 1;
+      target = { idx, id: null };
+    }
+    for (const w of before) {
+      if (target.id !== null && w.workspace_id === target.id) continue;
+      run(['action', 'move-window-to-workspace', '--window-id', String(w.id), '--focus', 'false', String(target.idx)]);
+    }
+    const after = JSON.parse(run(['--json', 'windows']).stdout || '[]')
+      .filter((w) => w.pid === process.pid);
+    if (after.length > 0) hiddenWorkspaceId = after[0].workspace_id;
+  } catch { /* niri 不可用：保持窗口在桌面，不影响测试 */ }
+}
+
 async function createTestWindow({ argv = [], picker = false, pickerConfig = null, parent = null, width = 1400, height = 900, startupSelect = null } = {}) {
   const startupPath = resolveStartupPath(argv);
   const win = new BrowserWindow({
@@ -620,7 +723,14 @@ async function createTestWindow({ argv = [], picker = false, pickerConfig = null
     ...(parent ? { parent } : {}),
   });
   windows.add(win);
-  win.on('closed', () => windows.delete(win));
+  lastCreatedWindow = win;
+  win.on('closed', () => {
+    windows.delete(win);
+    if (lastCreatedWindow === win) lastCreatedWindow = null;
+  });
+  // 隐藏工作区（可选）：窗口映射后挪走，再补一次兜底（映射可能滞后）
+  setTimeout(parkE2EWindows, 150);
+  setTimeout(parkE2EWindows, 600);
   // 最大化状态推送（与 main.ts createWindow 同步）：
   // 自定义标题栏的 最大化/还原 按钮图标随状态切换
   const emitMaximizeState = () => {
@@ -630,64 +740,28 @@ async function createTestWindow({ argv = [], picker = false, pickerConfig = null
   win.on('unmaximize', emitMaximizeState);
   if (startupPath) startupPathByWindow.set(win, startupPath);
   if (startupSelect) startupSelectByWindow.set(win, startupSelect);
-  if (picker && pickerConfig && injectPickerSnapshots) {
-    // 与 main.ts 服务模式注入同步：选择器窗口补上固定项与显示偏好快照
-    // （userData 隔离下 localStorage 读不到 GUI 固定项/偏好）
-    if (pinnedSnapshotCache === null) {
-      try {
-        const raw = await fs.promises.readFile(pinnedSnapshotFile(), 'utf-8');
-        pinnedSnapshotCache = JSON.parse(raw);
-      } catch {
-        pinnedSnapshotCache = [];
-      }
-    }
-    if (pickerViewPrefsCache === null) {
-      try {
-        const raw = await fs.promises.readFile(pickerViewPrefsFile(), 'utf-8');
-        pickerViewPrefsCache = JSON.parse(raw);
-      } catch {
-        pickerViewPrefsCache = null;
-      }
-    }
-    if (themeSnapshotCache === null) {
-      try {
-        const raw = await fs.promises.readFile(themeSnapshotFile(), 'utf-8');
-        themeSnapshotCache = sanitizeThemeSnapshot(JSON.parse(raw));
-      } catch {
-        themeSnapshotCache = null;
-      }
-    }
-    if (pickerSettingsCache === null) {
-      try {
-        const raw = await fs.promises.readFile(pickerSettingsFile(), 'utf-8');
-        pickerSettingsCache = sanitizePickerSettings(JSON.parse(raw));
-      } catch {
-        pickerSettingsCache = null;
-      }
-    }
-    if (pinnedSnapshotCache.length > 0) {
-      pickerConfig = { ...pickerConfig, pinnedDirs: pinnedSnapshotCache };
-    }
-    if (pickerViewPrefsCache) {
-      pickerConfig = { ...pickerConfig, viewPrefs: pickerViewPrefsCache };
-    }
-    if (themeSnapshotCache) {
-      pickerConfig = { ...pickerConfig, theme: themeSnapshotCache };
-    }
-    if (pickerSettingsCache) {
-      pickerConfig = { ...pickerConfig, settings: pickerSettingsCache };
-    }
+  if (picker && pickerConfig && injectPickerConfig && harnessConfigStore) {
+    // 与 main.ts 服务模式注入同步：从配置派生固定项/显示偏好/主题/设置
+    // （共用编译产物，不做手工副本；userData 隔离下 localStorage 读不到 GUI 偏好）
+    const { derivePickerInjection } = require(path.join(DIST_ELECTRON, 'config/pickerInjection.js'));
+    pickerConfig = { ...pickerConfig, ...derivePickerInjection(harnessConfigStore.snapshot(), harnessConfigStore) };
   }
   if (picker && pickerConfig) {
-    // 与 main.ts createWindow 一致：两种模式都登记配置（pickering:get-config
-    // 的来源），快照注入只是服务模式分支（上面的 injectPickerSnapshots 块）
+    // 与 main.ts createWindow 一致：两种模式都登记配置（picker:get-config
+    // 的来源），配置注入只是服务模式分支（上面的 injectPickerConfig 块）
     pickerConfigByWindow.set(win, pickerConfig);
   }
+  // headless mutter：新窗口与 reload 之后不一定能拿到帧（rAF/ResizeObserver
+  // 静默 → AutoSizer 恒测 0 尺寸 → 文件列表空白）。每次文档加载完成都主动
+  // 踢一帧，保证「窗口可用 = 帧在流动」，用例不必各自记得调 pumpFrames。
+  win.webContents.on('did-finish-load', () => { void pumpFrames(win); });
   if (picker) {
     await win.loadFile(path.join(DIST, 'index.html'), { query: { mode: 'picker' } });
   } else {
     await win.loadFile(path.join(DIST, 'index.html'));
   }
+  // 建窗即保证帧流动（capturePage 一次即可；真实桌面第一次就返回）
+  await pumpFrames(win);
   return win;
 }
 
@@ -716,7 +790,96 @@ async function waitFor(win, expr, { timeout = 10000, interval = 100 } = {}) {
     if (r.ok && r.value) return r.value;
     await sleep(interval);
   }
-  throw new Error(`waitFor timeout: ${expr}`);
+  // 失败路径附带状态快照：不用再手写调试脚本复现（见 docs/e2e无头运行与可靠性方案.md P0-2）
+  const snap = await failureSnapshot(win);
+  throw new Error(
+    `waitFor timeout: ${expr}\n  屏幕状态: ${JSON.stringify(snap)}`,
+  );
+}
+
+/**
+ * 强制合成器出帧（headless mutter 专用兜底），直到 rAF 恢复。
+ *
+ * **背景**：`mutter --headless` 下窗口经过一次真实 `minimize()` → `restore()`
+ * 之后，该窗口的 compositor 不再产出帧——`requestAnimationFrame` 与
+ * `ResizeObserver` 双双静默（实测：定时器正常、rAF/RO 永不回调）。重载后
+ * `react-virtualized-auto-sizer` 因此永远测到 0 尺寸（`<div data-auto-sizer>`
+ * 无子节点），文件列表空白且**不会自愈**（窗口 resize 也无效）。
+ *
+ * `webContents.capturePage()` 会请求一次绘制，能把这个窗口的帧管线踢活
+ * （实测调用后 rAF/RO 恢复、列表正常渲染）。reload 之后的调用要等文档
+ * 起来才有效，因此这里**轮询到 rAF 真的回调**为止（每轮最多等 ~700ms）。
+ * 真实桌面会话 rAF 天然正常，一次就返回。
+ *
+ * 触发时机：`createTestWindow()`（建窗后 + 每次 `did-finish-load`）与需要
+ * 后续交互的 minimize/restore 段（用例显式调用）。
+ *
+ * @param {Electron.BrowserWindow} win 目标窗口
+ * @param {number} [attempts=6] 最多尝试次数（每轮 capturePage + 等 rAF）
+ */
+async function pumpFrames(win, attempts = 6) {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      await win.webContents.capturePage();
+    } catch { /* 窗口已销毁/不可捕获：忽略 */ }
+    const flowing = await Promise.race([
+      js(win, `new Promise((r) => requestAnimationFrame(() => r(true)))`)
+        .then((r) => r.ok && r.value === true)
+        .catch(() => false),
+      sleep(700).then(() => false),
+    ]);
+    if (flowing) return true;
+    await sleep(200);
+  }
+  return false;
+}
+
+/**
+ * 失败诊断快照：`waitFor` 超时时附加「屏幕上到底有什么」。
+ *
+ * 只做一次 DOM 快照（失败路径专用，不影响正常路径性能），把最容易被
+ * 误判成「产品坏了」的信息一次性摊开：当前标签页/路径、可见视图、
+ * 列表条数、AutoSizer 是否测到尺寸、是否开着对话框/右键菜单、焦点落点、
+ * 正文前 200 字，以及 **rAF 是否还在流动**（headless 下 compositor 停帧
+ * 会让列表永远渲染不出来）。
+ *
+ * @param {Electron.BrowserWindow} win 目标窗口
+ * @returns {Promise<object|null>} 快照（窗口不可用时为 null）
+ */
+async function failureSnapshot(win) {
+  if (!win || win.isDestroyed()) return null;
+  const rafFlowing = await Promise.race([
+    js(win, `new Promise((r) => requestAnimationFrame(() => r(true)))`)
+      .then((r) => r.ok && r.value === true)
+      .catch(() => false),
+    sleep(400).then(() => false),
+  ]);
+  const snap = await js(win, `(() => {
+    const q = (sel) => document.querySelector(sel);
+    const n = (sel) => document.querySelectorAll(sel).length;
+    const active = document.activeElement;
+    return {
+      tab: q('.tab-title')?.textContent?.trim() ?? null,
+      tabCount: n('.tab-title'),
+      path: [...document.querySelectorAll('.breadcrumb-chip, .breadcrumb-item')]
+        .map((e) => e.textContent.trim()).join(' / ') || null,
+      view: {
+        dashboard: !!q('.dashboard-container'),
+        settings: !!q('.settings-page'),
+        files: !!q('[data-kb-zone="files"]'),
+        objectPanel: !!q('.object-panel'),
+        search: !!q('.omnibar.mode-search'),
+      },
+      fileItems: n('.file-list-item'),
+      gridItems: n('.file-grid-item'),
+      autoSizerChildren: q('[data-auto-sizer]')?.children.length ?? -1,
+      openDialogs: [...document.querySelectorAll('md-dialog')].filter((d) => d.open).length,
+      contextMenus: n('.context-menu'),
+      active: active ? (active.tagName + '.' + (active.className || '')) : null,
+      text: (document.body?.innerText ?? '').replace(/\s+/g, ' ').slice(0, 200),
+    };
+  })()`);
+  return { rafFlowing, ...(snap.ok ? snap.value : { domError: snap.error }) };
 }
 
 /** 计算窗口内元素中心点（CSS 像素，含 zoom 换算后的输入坐标由 click 处理） */
@@ -1008,23 +1171,40 @@ async function waitDialogAnim() {
  * 原生 key 派发——与 87d 的 Escape 同手法）。
  */
 async function searchViaOmnibar(win, query) {
-  const inSearch = await js(win, `!!document.querySelector('.omnibar.mode-search .omnibar-input')`);
-  if (!inSearch.value) {
-    await clickEl(win, '.omnibar-trigger');
-    await waitFor(win, `!!document.querySelector('.omnibar-input')`);
-    await clickEl(win, '.omnibar-enter-search');
-    await waitFor(win, `!!document.querySelector('.omnibar.mode-search .omnibar-input')`);
+  // 导航在途时地址栏会被重建（编辑/搜索态元素整体换掉），单次流程可能
+  // 在 setReactInput 时拿不到输入框（103k 实测）。整段最多重试 3 次。
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const inSearch = await js(win, `!!document.querySelector('.omnibar.mode-search .omnibar-input')`);
+      if (!inSearch.value) {
+        const editing = await js(win, `!!document.querySelector('.omnibar.mode-edit .omnibar-input')`);
+        if (!editing.value) {
+          await clickEl(win, '.omnibar-trigger');
+          await waitFor(win, `!!document.querySelector('.omnibar-input')`, { timeout: 8000 });
+        }
+        await clickEl(win, '.omnibar-enter-search');
+        await waitFor(win, `!!document.querySelector('.omnibar.mode-search .omnibar-input')`, { timeout: 8000 });
+      }
+      await setReactInput(win, '.omnibar.mode-search .omnibar-input', query);
+      const dispatched = await js(
+        win,
+        `(() => {
+          const el = document.querySelector('.omnibar.mode-search .omnibar-input');
+          if (!el) return false;
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          return true;
+        })()`,
+        true,
+      );
+      if (dispatched.ok && dispatched.value) return;
+      lastErr = new Error('searchViaOmnibar: 搜索输入框已消失');
+    } catch (e) {
+      lastErr = e;
+    }
+    await sleep(300);
   }
-  await setReactInput(win, '.omnibar.mode-search .omnibar-input', query);
-  await js(
-    win,
-    `(() => {
-      const el = document.querySelector('.omnibar.mode-search .omnibar-input');
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      return true;
-    })()`,
-    true,
-  );
+  throw lastErr ?? new Error('searchViaOmnibar failed');
 }
 
 /**
@@ -1136,7 +1316,41 @@ async function clickPlace(win, ligature) {
  * 运行单个测试：捕获异常并记录失败，最后 finish() 汇总退出码。
  */
 let failures = 0;
+/**
+ * 保存失败工件（截图），返回文件路径（失败不影响测试结果）。
+ *
+ * @param {string} name 用例名（做文件名字符安全化）
+ * @returns {Promise<string|null>} 截图路径；不可用时 null
+ */
+async function saveFailureArtifact(name) {
+  const dir = process.env.HOSHINEKO_E2E_ARTIFACTS || '/tmp/opencode/artifacts';
+  const win = lastCreatedWindow && !lastCreatedWindow.isDestroyed()
+    ? lastCreatedWindow
+    : [...windows].find((w) => !w.isDestroyed());
+  if (!win) return null;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const safe = name.replace(/[^\w\u4e00-\u9fa5.-]+/g, '_').slice(0, 60);
+    const file = path.join(dir, `${safe}-${Date.now()}.png`);
+    const img = await win.webContents.capturePage();
+    fs.writeFileSync(file, img.toPNG());
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 运行单个用例：捕获异常、记录失败，并自动留证据（截图 + 屏幕状态快照）。
+ *
+ * `--only <子串>`（或 `HOSHINEKO_E2E_ONLY`）存在时，名字不含该子串的用例
+ * 直接跳过（不计通过/失败）——单条迭代用。
+ *
+ * @param {string} name 用例名（用于断言输出与筛选）
+ * @param {() => Promise<void>} fn 用例主体
+ */
 async function run(name, fn) {
+  if (ONLY_FILTER && !name.includes(ONLY_FILTER)) return;
   try {
     await fn();
     console.log(`  ✓ ${name}`);
@@ -1144,6 +1358,10 @@ async function run(name, fn) {
     failures += 1;
     console.error(`  ✗ ${name}`);
     console.error(`    ${(e && e.stack) || e}`);
+    const shot = await saveFailureArtifact(name);
+    if (shot) console.error(`    截图: ${shot}`);
+    const snap = await failureSnapshot(lastCreatedWindow);
+    if (snap) console.error(`    屏幕状态: ${JSON.stringify(snap)}`);
   }
 }
 
@@ -1151,9 +1369,68 @@ function finish() {
   app.exit(failures > 0 ? 1 : 0);
 }
 
-/** 创建临时目录（测试结束时由系统清理） */
+/**
+ * 本进程创建的临时目录：进程退出时统一清理。
+ *
+ * 为什么必须自己收：每个用例是一个独立进程，`mkdtemp` 不清理的话，跑几轮全量
+ * 就会在 /tmp（tmpfs）里堆出上万个目录——实测一天后 /tmp 用到 80%，e2e 从
+ * 某一套开始全线报 `Unknown system error -122`（EDQUOT 磁盘配额），看起来像
+ * 产品坏了，其实是环境被自己的残留塞满。
+ *
+ * 只清本进程创建的目录；`HOSHINEKO_E2E_USER_DATA` 这类共享目录不在此列。
+ *
+ * @type {string[]}
+ */
+const tempDirs = [];
+
+/**
+ * 启动时清掉 3 小时前留下的残留目录。
+ *
+ * 覆盖「用例自己 `fs.mkdtempSync` 建的沙箱」这一类（无法在退出时逐个跟踪）：
+ * 实测一天跑十几轮全量会堆到上万个目录、/tmp 用到 80%，之后所有用例报
+ * `Unknown system error -122`（EDQUOT）。3 小时的阈值保证不会误删并发运行的
+ * 其他进程的目录（单轮全量约 40 分钟）。
+ */
+(() => {
+  const cutoff = Date.now() - 3 * 60 * 60 * 1000;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(os.tmpdir());
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (!name.startsWith('hoshineko-e2e-') && !name.startsWith('hoshineko-persist-')) continue;
+    const target = path.join(os.tmpdir(), name);
+    try {
+      if (fs.statSync(target).mtimeMs >= cutoff) continue;
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch {
+      /* 忽略：可能是别的进程正在用 */
+    }
+  }
+})();
+
+process.on('exit', () => {
+  for (const dir of tempDirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* 清理失败不影响测试结论 */
+    }
+  }
+});
+
+/**
+ * 创建临时目录（进程退出时自动删除）。
+ *
+ * @param {string} [prefix] - 目录前缀（默认 hoshineko-e2e-）
+ * @returns {string} 目录绝对路径
+ */
 function tempDir(prefix = 'hoshineko-e2e-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
 }
 
 /** 在目录中创建一组测试文件/子目录 */
@@ -1169,6 +1446,17 @@ function makeFileTree(dir, entries) {
 /** 1x1 透明 PNG 的 base64（图片/缩略图测试用） */
 const PNG_1PX_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+/**
+ * 1x1 **不透明** PNG（#383e58）的 base64。
+ *
+ * 壁纸取色测试必须用它而不是上面的透明 PNG：未安装 `matugen` 时后端会
+ * 回落「位图取种子色」（`extractSeedFromImage`），而它跳过 alpha < 128
+ * 的像素——全透明图会得到 0 个像素 → 取色失败（e2e 117 曾因此在无
+ * matugen 的机器上稳定失败）。
+ */
+const PNG_1PX_OPAQUE_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOwsIsAAAGAAM/5CxW/AAAAAElFTkSuQmCC';
 
 /** 最小合法单页 PDF 字节（PDF 预览测试用） */
 function minimalPdfBytes() {
@@ -1209,6 +1497,88 @@ function makeZip(zipPath, entries) {
   return zipPath;
 }
 
+/**
+ * 读取配置键的显式值（v0 步 6e 起配置是 e2e 的权威数据源）。
+ *
+ * @param {string} key - 配置键（`settings.*` / `sidebar.*` / `dashboard.*`）
+ * @returns {unknown} 值；键未显式设置时 `undefined`（不回落 schema 默认值）
+ */
+function getConfig(key) {
+  if (!harnessConfigStore) throw new Error('getConfig 必须在 setupApp() 之后调用');
+  return harnessConfigStore.get(key);
+}
+
+/**
+ * 轮询等待配置键达到期望值（深比较）。
+ *
+ * 取代旧「等 `localStorage.getItem(...)` 变化」断言：GUI 模式（v0 步 6e）
+ * 不再写旧存储，写入只落主进程 `config.json` / `state.json`。
+ *
+ * @param {string} key - 配置键
+ * @param {unknown} expected - 期望值（深比较）
+ * @param {number} [timeout=5000] - 超时（ms）
+ * @param {string} [label] - 失败信息里的可读名称
+ * @returns {Promise<unknown>} 命中的值
+ */
+async function waitForConfig(key, expected, timeout = 5000, label = key) {
+  const start = Date.now();
+  let last;
+  while (Date.now() - start < timeout) {
+    last = getConfig(key);
+    if (util.isDeepStrictEqual(last, expected)) return last;
+    await sleep(50);
+  }
+  throw new Error(
+    `等待超时（配置 ${label} 应为 ${JSON.stringify(expected)}，实际 ${JSON.stringify(last)}）`,
+  );
+}
+
+/**
+ * 轮询等待一批配置键全部达到期望值（深比较）。
+ *
+ * `expected` 里把值写成 `undefined` 表示「该键不再存在于配置中」——用于
+ * 恢复默认（稀疏契约：删键而不是写默认值）的断言。
+ *
+ * @param {Record<string, unknown>} expected - 键值对（值可为 `undefined`）
+ * @param {number} [timeout=5000] - 超时（ms）
+ */
+async function waitForConfigs(expected, timeout = 5000) {
+  const entries = Object.entries(expected);
+  const start = Date.now();
+  let diff = [];
+  while (Date.now() - start < timeout) {
+    diff = entries.filter(([key, value]) => !util.isDeepStrictEqual(getConfig(key), value));
+    if (diff.length === 0) return;
+    await sleep(50);
+  }
+  const detail = diff
+    .map(([key, value]) => `${key} 应为 ${JSON.stringify(value)}、实际 ${JSON.stringify(getConfig(key))}`)
+    .join('；');
+  throw new Error(`等待超时（配置未达期望：${detail}）`);
+}
+
+/**
+ * 轮询等待配置键满足谓词（用于「值不是固定常量」的断言，如排序组合）。
+ *
+ * @param {string} key - 配置键
+ * @param {(value: unknown) => boolean} predicate - 判定函数
+ * @param {number} [timeout=5000] - 超时（ms）
+ * @param {string} [label] - 失败信息里的可读名称
+ * @returns {Promise<unknown>} 命中的值
+ */
+async function waitForConfigWhere(key, predicate, timeout = 5000, label = key) {
+  const start = Date.now();
+  let last;
+  while (Date.now() - start < timeout) {
+    last = getConfig(key);
+    if (predicate(last)) return last;
+    await sleep(50);
+  }
+  throw new Error(
+    `等待超时（配置 ${label} 不满足条件，实际 ${JSON.stringify(last)}）`,
+  );
+}
+
 module.exports = {
   ROOT,
   DIST,
@@ -1222,12 +1592,62 @@ module.exports = {
   /** 读取卸载/弹出前的释放回调记录（e2e 109：每次调用收到的挂载点数组） */
   getReleasePinCalls: () => releasePinCalls,
   setupApp,
+  /**
+   * 直接写入配置（走 schema 校验 + 广播），用于「模拟上次会话的设置」。
+   * 取代「写 localStorage 再 reload」：配置才是权威源（v0 步 6e 起旧存储
+   * 影子副本已退休，GUI 模式不再写它）。
+   *
+   * @param {Record<string, unknown>} patch - 键值对
+   */
+  setConfig: (patch) => setConfigImpl(patch),
+  /**
+   * 删除配置键（模拟「从未设置过」，恢复默认语义）。
+   *
+   * @param {string[]} keys - 配置键
+   */
+  unsetConfig: (keys) => unsetConfigImpl(keys),
+  /**
+   * 读取配置键的显式值（配置是 e2e 的权威数据源；旧存储影子副本已退休）。
+   *
+   * @param {string} key - 配置键
+   * @returns {unknown} 值；未显式设置时 `undefined`
+   */
+  getConfig,
+  /**
+   * 轮询等待配置键达到期望值（深比较）。
+   *
+   * @param {string} key - 配置键
+   * @param {unknown} expected - 期望值
+   * @param {number} [timeout] - 超时（ms）
+   * @param {string} [label] - 失败信息里的可读名称
+   */
+  waitForConfig,
+  /**
+   * 轮询等待一批配置键全部达到期望值（`undefined` = 键不存在）。
+   *
+   * @param {Record<string, unknown>} expected - 键值对
+   * @param {number} [timeout] - 超时（ms）
+   */
+  waitForConfigs,
+  /**
+   * 轮询等待配置键满足谓词。
+   *
+   * @param {string} key - 配置键
+   * @param {(value: unknown) => boolean} predicate - 判定函数
+   * @param {number} [timeout] - 超时（ms）
+   * @param {string} [label] - 失败信息里的可读名称
+   */
+  waitForConfigWhere,
   createTestWindow,
-  setPickerSnapshotInjection,
+  setPickerConfigInjection,
+  setRestrictedConfigSnapshot,
   getWindows,
   sleep,
   js,
   waitFor,
+  pumpFrames,
+  failureSnapshot,
+  saveFailureArtifact,
   elementCenter,
   activateSidebarPageFor,
   clickAt,
@@ -1256,5 +1676,6 @@ module.exports = {
   makeZip,
   minimalPdfBytes,
   PNG_1PX_BASE64,
+  PNG_1PX_OPAQUE_BASE64,
   assert,
 };

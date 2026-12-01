@@ -42,7 +42,7 @@ export interface PinnedDirEntry {
  * 选择器窗口的显示偏好（与 src/types/picker.ts 的 PickerViewPrefs 同源）。
  * 立即同步组：视图模式、图标大小、隐藏文件、实心图标、跑马灯、分类、
  * 排序——GUI 变化即经快照+广播同步到服务模式选择器/保存器
- * （同步规则见 同步规则.md）。
+ * （同步规则见 docs/选择器同步规则.md）。
  */
 export interface PickerViewPrefs {
   /** 视图模式（网格/列表） */
@@ -77,9 +77,9 @@ export interface PickerViewPrefs {
 
 /**
  * 选择器设置快照（与 src/types/picker.ts 的 PickerSettings 同源）。
- * 确认时同步组：设置对话框里开关的个性化设置（如搜索分类、标题栏
- * 完整路径）——在主窗口设置按下确定/退出时同步（同步规则见
- * 同步规则.md）。
+ * 变更即同步组（原「确认时同步组」）：搜索分类、标题栏完整路径、语言
+ * ——设置页面化后无「确定/取消」，主窗口一变即上报
+ * （同步规则见 docs/选择器同步规则.md）。
  */
 export interface PickerSettings {
   /** 搜索结果按所在目录分组 */
@@ -133,29 +133,26 @@ export interface PickerConfig {
   /** 保存模式确定按钮文案覆盖（portal accept_label；缺省用 i18n 确定） */
   acceptLabel?: string;
   /**
-   * 侧边栏固定目录列表。**仅主进程注入**（main.ts 为服务模式选择器
-   * 补齐 GUI 固定项快照）：sanitizeOptions 白名单忽略调用方传入的
+   * 侧边栏固定目录列表。**仅主进程注入**（服务模式：从 `state.json` 的
+   * `sidebar.pinned` 派生）：sanitizeOptions 白名单忽略调用方传入的
    * 该字段，第三方无法伪造固定项。
    */
   pinnedDirs?: PinnedDirEntry[];
   /**
-   * 选择器显示偏好。**仅主进程注入**（服务模式从 GUI 的
-   * picker-prefs.json 快照补齐——常驻进程 userData 隔离，读不到
-   * GUI 的 localStorage，默认值下选择器永远显示网格视图）。
-   * 调用方传入该字段一律丢弃（白名单不包含）。
+   * 选择器显示偏好。**仅主进程注入**——服务模式常驻进程 userData 隔离，
+   * 读不到 GUI 的 localStorage：从 `config.json` 派生（缺键回 schema
+   * 默认值）。调用方传入该字段一律丢弃（白名单不包含）。
    */
   viewPrefs?: PickerViewPrefs;
   /**
-   * 主题快照（颜色配置 + 明暗）。**仅主进程注入**（服务模式从 GUI 的
-   * theme-snapshot.json 快照补齐——常驻进程 userData 隔离，读不到
-   * GUI 的 settings.theme/settings.darkMode，选择器/保存器会永远显示
-   * 默认主题）。调用方传入该字段一律丢弃（白名单不包含）。
+   * 主题快照（颜色配置 + 明暗）。**仅主进程注入**——服务模式常驻进程
+   * userData 隔离，读不到 GUI 的 `settings.theme` / `settings.darkMode`：
+   * 从配置派生。调用方传入该字段一律丢弃（白名单不包含）。
    */
   theme?: PickerThemeSnapshot;
   /**
-   * 选择器设置快照（确认时同步组，如搜索分类）。**仅主进程注入**
-   * （服务模式从 GUI 的 picker-settings.json 快照补齐）。调用方传入
-   * 该字段一律丢弃（白名单不包含）。
+   * 选择器设置快照（变更即同步组，如搜索分类）。**仅主进程注入**——
+   * 从配置派生。调用方传入该字段一律丢弃（白名单不包含）。
    */
   settings?: PickerSettings;
 }

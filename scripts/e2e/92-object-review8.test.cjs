@@ -53,12 +53,14 @@ const { ipcMain } = require('electron');
     await h.waitFor(win, `document.querySelectorAll('.object-row').length === 3`, { timeout: 8000 });
   };
 
-  /** 预置语言并 reload（useLocalStorage JSON 双 stringify；locale 在模块
-   *  加载时 detectLocale 读取，须 reload 生效）。reload 后侧边栏位置列表
+  /** 预置语言并 reload（i18n 的 detectLocale 在模块加载时执行，须 reload
+   *  生效；配置是权威源，种子走 h.setConfig）。reload 后侧边栏位置列表
    *  异步到达移位（46 坑）——按 e2e 90 手法等文件区出现 + sleep 900ms
    *  再交互（js click 落在 reload 完成后的新页面） */
   const setLocale = async (win, locale) => {
-    await h.js(win, `localStorage.setItem('settings.locale', ${JSON.stringify(JSON.stringify(locale))}); location.reload(); true`);
+    h.setConfig({ 'settings.locale': locale });
+    await h.sleep(300);
+    win.webContents.reload();
     await h.waitFor(win, `document.querySelectorAll('.file-list-item').length >= 1`, { timeout: 15000 });
     await h.sleep(900);
   };
