@@ -21,6 +21,21 @@
 
 ## 全部坑点
 
+  - **选择器的「初始目录加载」是异步的，会覆盖用户导航**（真实缺陷，e2e 32 在别人环境偶发失败）：
+    选择器打开时 `getPickerConfig` → `getHomePath` → `stat` → `listDir(默认目录)` 之后才**发起**
+    默认加载；慢盘 / 大目录 / 冷缓存下它的结果晚于用户点击返回，把用户刚导航到的目录顶回去。
+    现象是「点了固定项没反应 / 点进去又自己弹回原目录」，很容易误判成「模拟 click 没触发
+    onClick」——实测 click 事件确实落在目标条目上、导航也确实成功过（37ms），只是 1097ms 时
+    被初始家目录的列表覆盖。
+    产品侧已修：`FilePicker.loadPath` 加目录加载序号守卫（`loadSeqRef`，迟到结果丢弃）+ 
+    `userLoadStartedRef`（用户已发起加载时**初始默认加载整体让位**——初始加载的**发起**时间
+    可能反而更晚，只靠序号会判用户的加载过期）；目录加载与搜索互相作废在途结果
+    （`pickerSearchSeqRef`）。**用例侧教训**：断言「点击后到了目标目录」不能只看某一瞬间，
+    要再观察 2–3 秒确认没被迟到结果覆盖；e2e 128 用 4 万条目的慢目录把这条时序固定住
+    （修复前必失败、修复后稳定通过）。
+    **harness 不隔离 HOME**（`fs:get-home` 走真实 `os.homedir()`），所以这条在 HOME 很大或
+    挂在网络盘上的机器上更容易触发，与本机表现不一致。
+
   - **不要用「某个类不存在」当视图信号**（v4.0.1000 设置页面化踩中）：设置页不渲染
     `.file-preview-panel`，`!document.querySelector('.file-preview-panel')` 在设置页上恒为真；
     点 Places 之后要等 `[data-kb-zone="files"]` **且** `!document.querySelector('.settings-page')`。
