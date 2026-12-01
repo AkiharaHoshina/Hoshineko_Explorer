@@ -1,5 +1,12 @@
 # 更新日志
 
+## v5.0.1000 — 测试阶段 Anyneko (Modular Experimental)
+
+- 版本号升至 `5.0.1000`；AppImage 产物名变为
+  `HoshinekoFM-5.0.1000.AppImage` / `HoshinekoFM-5.0.1000-size.AppImage`。
+- 测试阶段名称改为 **Anyneko (Modular Experimental)**（设置 → 关于 → 测试阶段）。
+- 本版起代码基线为配置存储 v0 + pnpm workspace + `packages/ui` 拆包后的主线。
+
 ## v4.0.1002 — 挂载点角标跟随实心图标并做边缘适配
 
 - 版本号升至 `4.0.1002`；AppImage 产物名变为

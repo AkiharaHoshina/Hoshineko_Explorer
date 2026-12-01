@@ -75,7 +75,7 @@ const h = require('./harness.cjs');
       return { betaIdx, verIdx, betaVal };
     })()`);
     h.assert.ok(betaInfo.value.betaIdx >= 0 && betaInfo.value.betaIdx < betaInfo.value.verIdx, `测试阶段行应位于版本行之前（实际 ${JSON.stringify(betaInfo.value)}）`);
-    h.assert.strictEqual(betaInfo.value.betaVal, 'Overdose', `测试阶段值应为 Overdose（实际 ${betaInfo.value.betaVal}）`);
+    h.assert.strictEqual(betaInfo.value.betaVal, 'Anyneko (Modular Experimental)', `测试阶段值应为 Anyneko (Modular Experimental)（实际 ${betaInfo.value.betaVal}）`);
   });
 
   h.finish();
