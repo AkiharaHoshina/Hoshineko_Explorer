@@ -1,5 +1,14 @@
 # 更新日志
 
+## v5.0.1003 — 插件体系 v1
+
+- 版本号升至 `5.0.1003`；AppImage 产物名变为
+  `HoshinekoFM-5.0.1003.AppImage` / `HoshinekoFM-5.0.1003-size.AppImage`。
+- **插件 v1**：目录扫描 + manifest 校验、启用状态、JS 后端（`ELECTRON_RUN_AS_NODE` + UDS + JSON-RPC + token 握手 + 心跳 + 崩溃退避）、插件 UI 在 Shadow DOM 动态挂载。
+- 贡献点：侧边栏入口、`plugin://<id>/<view>` 视图（标签页/地址栏/面包屑/键盘分区）、命令、插件设置；新增 `settings://plugins` 管理页（启停/视图/命令/设置/目录安装/卸载）。
+- 配置：新增动态键 `plugins.<id>.<setting>`，插件只能读写自己的命名空间；恢复默认不受影响。
+- e2e 129（新增）；全量无头 e2e 342 个检查点通过。
+
 ## v5.0.1002 — 贡献者顺序调整
 
 - 版本号升至 `5.0.1002`；AppImage 产物名变为

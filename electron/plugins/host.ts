@@ -1,0 +1,551 @@
+/**
+ * 插件宿主：目录扫描、manifest 校验、后端进程监管、UDS/JSON-RPC 通道。
+ *
+ * v1 范围（见 `docs/插件体系可行性报告.md` §十二）：
+ * - JS 后端（`ELECTRON_RUN_AS_NODE=1` + 内置 Node）每插件一个进程；
+ * - 宿主是 UDS server，插件是 client；首帧 `plugin/initialize` 带 token；
+ * - 心跳、请求超时、崩溃退避重启；
+ * - 配置读写经主进程（插件只能读写自己的 `plugins.<id>.*`）。
+ *
+ * 原生后端、zip 安装、插件市场属于 v1.5/v2，不在本模块。
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { RpcPeer } from './rpc';
+import { parsePluginManifest, type PluginManifest } from './manifest';
+
+/** 运行时状态 */
+export type PluginRuntimeStatus = 'stopped' | 'starting' | 'running' | 'crashed' | 'ui-only';
+
+/** 对渲染层的插件信息 */
+export interface PluginInfo {
+  manifest: PluginManifest;
+  enabled: boolean;
+  status: PluginRuntimeStatus;
+  /** 最近一次错误（启动失败/崩溃原因） */
+  error?: string;
+}
+
+/** 宿主依赖注入：配置与通知由 main.ts 提供 */
+export interface PluginHostOptions {
+  /** 只读配置值（用于握手与 host/config.get） */
+  getConfigValue: (key: string) => unknown;
+  /** 写入插件自己的配置键；返回错误消息或 null */
+  setConfigValue: (key: string, value: unknown) => string | null;
+  /** 宿主 toast（host/notification.show / 插件崩溃提示） */
+  notify: (message: string) => void;
+  /** 运行状态变化（渲染层刷新列表） */
+  onChange: () => void;
+  /** 插件目录根：<XDG_DATA_HOME>/HoshinekoFM/plugins */
+  pluginsDir: string;
+  /** 插件可写数据根：<XDG_DATA_HOME>/HoshinekoFM/plugins-data */
+  dataDir: string;
+  /** 插件启用状态文件（<XDG_CONFIG_HOME>/HoshinekoFM/plugins-state.json） */
+  stateFile: string;
+  /** 语言（握手；取 settings.locale 的生效值） */
+  locale: () => string;
+}
+
+/** 单个插件的运行实例 */
+interface PluginRuntime {
+  info: PluginInfo;
+  dir: string;
+  peer: RpcPeer | null;
+  socket: net.Server | null;
+  child: ChildProcess | null;
+  socketPath: string | null;
+  token: string | null;
+  heartbeat: ReturnType<typeof setInterval> | null;
+  restartTimer: ReturnType<typeof setTimeout> | null;
+  /** 60s 窗口内的崩溃次数（退避上限 3） */
+  crashTimes: number[];
+  /** 主动停止中：不触发自动重启 */
+  stopping: boolean;
+}
+
+/** 协议/API 版本（v1） */
+export const PLUGIN_PROTOCOL_VERSION = 1;
+export const PLUGIN_API_VERSION = '1.0.0';
+
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+function ensureDir(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+}
+
+/** 插件 id 只允许安全字符；扫描时已校验，这里再做一道路径安全 */
+function safeDirName(id: string): string {
+  return id.replace(/[^A-Za-z0-9._-]/g, '_');
+}
+
+/**
+ * 插件管理器。
+ */
+export class PluginHost {
+  private readonly runtimes = new Map<string, PluginRuntime>();
+  private readonly enabled = new Set<string>();
+  private readonly opts: PluginHostOptions;
+  private stateLoaded = false;
+
+  constructor(opts: PluginHostOptions) {
+    this.opts = opts;
+  }
+
+  /** 扫描插件目录并加载启用状态（幂等） */
+  list(): PluginInfo[] {
+    this.ensureStateLoaded();
+    const found = new Map<string, { manifest: PluginManifest; dir: string }>();
+    if (fs.existsSync(this.opts.pluginsDir)) {
+      for (const entry of fs.readdirSync(this.opts.pluginsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const dir = path.join(this.opts.pluginsDir, entry.name);
+        const result = parsePluginManifest(readJson(path.join(dir, 'manifest.json')));
+        if (!result.ok) continue;
+        found.set(result.manifest.id, { manifest: result.manifest, dir });
+      }
+    }
+
+    for (const id of [...this.runtimes.keys()]) {
+      if (!found.has(id)) {
+        this.stopPlugin(id);
+        this.runtimes.delete(id);
+      }
+    }
+
+    const infos: PluginInfo[] = [];
+    for (const [id, { manifest, dir }] of found) {
+      const existing = this.runtimes.get(id);
+      if (existing) {
+        existing.info.manifest = manifest;
+        existing.dir = dir;
+        infos.push(existing.info);
+        continue;
+      }
+      const runtime: PluginRuntime = {
+        info: {
+          manifest,
+          enabled: this.enabled.has(id),
+          status: manifest.backend ? 'stopped' : 'ui-only',
+        },
+        dir,
+        peer: null,
+        socket: null,
+        child: null,
+        socketPath: null,
+        token: null,
+        heartbeat: null,
+        restartTimer: null,
+        crashTimes: [],
+        stopping: false,
+      };
+      this.runtimes.set(id, runtime);
+      if (runtime.info.enabled) this.startPlugin(id);
+      infos.push(runtime.info);
+    }
+    return infos.sort((a, b) => a.manifest.name.localeCompare(b.manifest.name));
+  }
+
+  /** 启动所有已启用插件（应用 ready 后调用） */
+  startAll(): void {
+    for (const info of this.list()) {
+      if (info.enabled) this.startPlugin(info.manifest.id);
+    }
+  }
+
+  /** 设置启用状态并启停 */
+  setEnabled(id: string, enabled: boolean): PluginInfo | null {
+    this.ensureStateLoaded();
+    const runtime = this.runtimes.get(id) ?? this.loadRuntime(id);
+    if (!runtime) return null;
+    runtime.info.enabled = enabled;
+    if (enabled) this.enabled.add(id);
+    else this.enabled.delete(id);
+    this.saveState();
+    if (enabled) this.startPlugin(id);
+    else this.stopPlugin(id);
+    this.opts.onChange();
+    return runtime.info;
+  }
+
+  /** 渲染层调用插件后端方法 */
+  async call(id: string, method: string, params?: unknown): Promise<unknown> {
+    const runtime = this.runtimes.get(id);
+    if (!runtime?.peer) throw new Error('插件后端未运行');
+    return runtime.peer.request(method, params);
+  }
+
+  /** 读插件配置（缺省回落 manifest 设置默认值） */
+  getConfig(id: string, key: string): unknown {
+    const runtime = this.runtimes.get(id);
+    const settingId = key.startsWith(`plugins.${id}.`) ? key.slice(`plugins.${id}.`.length) : key;
+    const setting = runtime?.info.manifest.contributes.settings.find((s) => s.id === settingId);
+    const full = `plugins.${id}.${settingId}`;
+    const stored = this.opts.getConfigValue(full);
+    return stored === undefined ? setting?.default : stored;
+  }
+
+  /** 写插件配置（只允许自己的命名空间） */
+  setConfig(id: string, key: string, value: unknown): string | null {
+    const runtime = this.runtimes.get(id);
+    if (!runtime) return '插件不存在';
+    const settingId = key.startsWith(`plugins.${id}.`) ? key.slice(`plugins.${id}.`.length) : key;
+    if (!settingId || settingId.includes('/') || settingId.includes('..')) return '非法键';
+    const full = `plugins.${id}.${settingId}`;
+    const error = this.opts.setConfigValue(full, value);
+    if (error) return error;
+    this.broadcastEvent('event/configChanged', { key: settingId, value });
+    this.opts.onChange();
+    return null;
+  }
+
+  /**
+   * 从目录安装插件（v1：手动目录安装；zip 安装属 v1.5）。
+   *
+   * 校验 manifest → 拒绝符号链接 → 复制到 `<pluginsDir>/<id>`。
+   * 已存在同 id 时拒绝（不覆盖用户当前版本）。
+   */
+  installFromDirectory(sourceDir: string): PluginInfo | { error: string } {
+    const abs = path.resolve(sourceDir);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      return { error: '目录不存在' };
+    }
+    if (!stat.isDirectory()) return { error: '不是目录' };
+    const result = parsePluginManifest(readJson(path.join(abs, 'manifest.json')));
+    if (!result.ok) return { error: result.error };
+    const id = result.manifest.id;
+    const target = path.join(this.opts.pluginsDir, safeDirName(id));
+    if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
+    try {
+      // 拒绝符号链接（manifest 之外的资源也不允许指到插件目录外）
+      const walk = (dir: string): boolean => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.isSymbolicLink()) return false;
+          if (entry.isDirectory() && !walk(path.join(dir, entry.name))) return false;
+        }
+        return true;
+      };
+      if (!walk(abs)) return { error: '插件目录包含符号链接，已拒绝安装' };
+      ensureDir(this.opts.pluginsDir);
+      fs.cpSync(abs, target, { recursive: true });
+    } catch (error) {
+      return { error: `复制失败：${(error as Error).message}` };
+    }
+    const info = this.list().find((p) => p.manifest.id === id) ?? null;
+    return info ?? { error: '安装后未能加载 manifest' };
+  }
+
+  /** 卸载插件（删安装目录；数据目录按约定保留） */
+  uninstall(id: string): { ok: true } | { ok: false; error: string } {
+    const runtime = this.runtimes.get(id) ?? this.loadRuntime(id);
+    if (!runtime) return { ok: false, error: '插件不存在' };
+    this.stopPlugin(id);
+    try {
+      fs.rmSync(runtime.dir, { recursive: true, force: true });
+    } catch (error) {
+      return { ok: false, error: `删除失败：${(error as Error).message}` };
+    }
+    this.runtimes.delete(id);
+    this.enabled.delete(id);
+    this.saveState();
+    this.opts.onChange();
+    return { ok: true };
+  }
+
+  /** 插件目录（协议处理用） */
+  getPluginDir(id: string): string | null {
+    return this.runtimes.get(id)?.dir ?? null;
+  }
+
+  /** 向所有运行中的插件广播事件 */
+  broadcastEvent(method: string, params: unknown): void {
+    for (const runtime of this.runtimes.values()) {
+      runtime.peer?.notify(method, params);
+    }
+  }
+
+  /** 停止所有插件并清理 socket（退出用） */
+  stopAll(): void {
+    for (const id of [...this.runtimes.keys()]) this.stopPlugin(id);
+  }
+
+  /** 启用状态文件 */
+  private ensureStateLoaded(): void {
+    if (this.stateLoaded) return;
+    this.stateLoaded = true;
+    const raw = readJson(this.opts.stateFile);
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const list = (raw as { enabled?: unknown }).enabled;
+      if (Array.isArray(list)) {
+        for (const id of list) {
+          if (typeof id === 'string') this.enabled.add(id);
+        }
+      }
+    }
+  }
+
+  private saveState(): void {
+    try {
+      ensureDir(path.dirname(this.opts.stateFile));
+      const tmp = `${this.opts.stateFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ enabled: [...this.enabled].sort() }, null, 2), { mode: 0o600 });
+      fs.renameSync(tmp, this.opts.stateFile);
+    } catch {
+      /* 状态落盘失败只影响下次启动的启用集合，不阻塞本次 */
+    }
+  }
+
+  /** 按 id 建立 runtime（list 未扫描时使用） */
+  private loadRuntime(id: string): PluginRuntime | null {
+    this.list();
+    return this.runtimes.get(id) ?? null;
+  }
+
+  /** 启动一次后端进程 */
+  private startPlugin(id: string): void {
+    const runtime = this.runtimes.get(id);
+    if (!runtime || !runtime.info.manifest.backend) return;
+    if (runtime.child || runtime.info.status === 'starting') return;
+    runtime.stopping = false;
+    runtime.info.status = 'starting';
+    runtime.info.error = undefined;
+    this.opts.onChange();
+
+    const backend = runtime.info.manifest.backend;
+    const entry = path.resolve(runtime.dir, backend.entry);
+    if (!entry.startsWith(runtime.dir + path.sep) || !fs.existsSync(entry)) {
+      runtime.info.status = 'crashed';
+      runtime.info.error = '后端入口不存在';
+      this.opts.onChange();
+      return;
+    }
+
+    // 每次启动使用唯一 socket，避免旧连接/残留路径干扰
+    const runtimeRoot = process.env.XDG_RUNTIME_DIR
+      ? path.join(process.env.XDG_RUNTIME_DIR, 'hoshineko', String(process.pid))
+      : path.join(os.tmpdir(), `hoshineko-${process.getuid?.() ?? 'user'}`, String(process.pid));
+    ensureDir(runtimeRoot);
+    const socketPath = path.join(runtimeRoot, `${safeDirName(id)}-${randomBytes(4).toString('hex')}.sock`);
+    runtime.socketPath = socketPath;
+    runtime.token = randomBytes(32).toString('hex');
+    const token = runtime.token;
+
+    const server = net.createServer((socket) => {
+      if (runtime.peer) {
+        socket.destroy();
+        return;
+      }
+      runtime.peer = new RpcPeer(socket, (method, params) => this.handleHostRequest(runtime, method, params));
+      runtime.peer.request('plugin/initialize', {
+        protocolVersion: PLUGIN_PROTOCOL_VERSION,
+        apiVersion: PLUGIN_API_VERSION,
+        token,
+        pluginId: id,
+        instanceId: randomUUID(),
+        locale: this.opts.locale(),
+        config: this.configSnapshotFor(id),
+        permissions: runtime.info.manifest.permissions,
+      }).then(() => {
+        runtime.info.status = 'running';
+        runtime.info.error = undefined;
+        runtime.peer?.notify('plugin/activate');
+        this.opts.onChange();
+        this.broadcastConfigSnapshot(id);
+      }).catch((error) => {
+        runtime.info.status = 'crashed';
+        runtime.info.error = `初始化失败：${(error as Error).message}`;
+        this.opts.notify(`${runtime.info.manifest.name} 初始化失败`);
+        this.opts.onChange();
+        this.teardownRuntime(runtime);
+      });
+    });
+    runtime.socket = server;
+    server.on('error', (error) => {
+      runtime.info.status = 'crashed';
+      runtime.info.error = `UDS 监听失败：${error.message}`;
+      this.opts.onChange();
+    });
+    server.listen(socketPath);
+
+    const dataDir = path.join(this.opts.dataDir, safeDirName(id));
+    ensureDir(dataDir);
+    let child: ChildProcess;
+    try {
+      child = spawn(process.execPath, [entry], {
+        cwd: runtime.dir,
+        env: {
+          ...process.env,
+          ELECTRON_RUN_AS_NODE: '1',
+          HOSHINEKO_PLUGIN_TOKEN: token,
+          HOSHINEKO_PLUGIN_ID: id,
+          HOSHINEKO_PLUGIN_SOCKET: socketPath,
+          HOSHINEKO_PLUGIN_DATA_DIR: dataDir,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      runtime.info.status = 'crashed';
+      runtime.info.error = `启动失败：${(error as Error).message}`;
+      this.teardownRuntime(runtime);
+      this.opts.onChange();
+      return;
+    }
+    runtime.child = child;
+    child.stdout?.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf-8').trim();
+      if (text) this.handlePluginLog(runtime, '[stdout]', text);
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf-8').trim();
+      if (text) this.handlePluginLog(runtime, '[stderr]', text);
+    });
+    child.on('exit', (code, signal) => {
+      if (runtime.child !== child) return;
+      runtime.child = null;
+      this.teardownRuntime(runtime);
+      if (runtime.stopping) {
+        runtime.info.status = 'stopped';
+        this.opts.onChange();
+        return;
+      }
+      runtime.info.status = 'crashed';
+      runtime.info.error = `后端退出（code=${code ?? '-'}, signal=${signal ?? '-'}）`;
+      this.scheduleRestart(runtime);
+      this.opts.onChange();
+    });
+
+    // 心跳：20s 无回应判死（先 ping，下一次仍未回应则杀进程）
+    runtime.heartbeat = setInterval(() => {
+      const peer = runtime.peer;
+      if (!peer || !runtime.child) return;
+      Promise.race([
+        peer.request('plugin/ping', undefined, 10_000),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('心跳超时')), 10_000)),
+      ]).catch(() => {
+        runtime.info.error = '心跳超时，重启后端';
+        runtime.child?.kill('SIGTERM');
+      });
+    }, 10_000);
+  }
+
+  /** 停止一个插件（主动，不触发重启） */
+  private stopPlugin(id: string): void {
+    const runtime = this.runtimes.get(id);
+    if (!runtime) return;
+    runtime.stopping = true;
+    if (runtime.restartTimer) {
+      clearTimeout(runtime.restartTimer);
+      runtime.restartTimer = null;
+    }
+    try {
+      runtime.peer?.notify('plugin/shutdown');
+    } catch { /* ignore */ }
+    runtime.child?.kill('SIGTERM');
+    this.stopTeardown(runtime);
+    runtime.info.status = runtime.info.manifest.backend ? 'stopped' : 'ui-only';
+    this.opts.onChange();
+  }
+
+  /** 清理连接/监听/心跳（保留 child 引用由调用方处理） */
+  private stopTeardown(runtime: PluginRuntime): void {
+    if (runtime.heartbeat) {
+      clearInterval(runtime.heartbeat);
+      runtime.heartbeat = null;
+    }
+    runtime.peer?.close();
+    runtime.peer = null;
+    runtime.socket?.close();
+    runtime.socket = null;
+    if (runtime.socketPath) {
+      try { fs.rmSync(runtime.socketPath, { force: true }); } catch { /* ignore */ }
+      runtime.socketPath = null;
+    }
+  }
+
+  /** 完整 teardown（child 已退出后调用） */
+  private teardownRuntime(runtime: PluginRuntime): void {
+    this.stopTeardown(runtime);
+    runtime.child = null;
+  }
+
+  /** 崩溃退避：1s / 2s / 4s，60s 内最多 3 次 */
+  private scheduleRestart(runtime: PluginRuntime): void {
+    if (runtime.stopping || !runtime.info.enabled) return;
+    if (runtime.info.manifest.backend?.autoRestart === false) return;
+    const now = Date.now();
+    runtime.crashTimes = runtime.crashTimes.filter((t) => now - t < 60_000);
+    if (runtime.crashTimes.length >= 3) {
+      runtime.info.error = '后端连续崩溃，已停止自动重启';
+      return;
+    }
+    runtime.crashTimes.push(now);
+    const delay = [1000, 2000, 4000][Math.min(runtime.crashTimes.length - 1, 2)];
+    runtime.restartTimer = setTimeout(() => {
+      runtime.restartTimer = null;
+      if (runtime.info.enabled) this.startPlugin(runtime.info.manifest.id);
+    }, delay);
+  }
+
+  /** 插件 → 宿主方法 */
+  private async handleHostRequest(runtime: PluginRuntime, method: string, params: unknown): Promise<unknown> {
+    const p = (params ?? {}) as Record<string, unknown>;
+    const id = runtime.info.manifest.id;
+    switch (method) {
+    case 'host/log': {
+      this.handlePluginLog(runtime, '[plugin]', String(p.message ?? ''));
+      return null;
+    }
+    case 'host/config.get': {
+      const key = typeof p.key === 'string' ? p.key : '';
+      return this.getConfig(id, key);
+    }
+    case 'host/config.set': {
+      const key = typeof p.key === 'string' ? p.key : '';
+      const error = this.setConfig(id, key, p.value);
+      if (error) throw new Error(error);
+      return true;
+    }
+    case 'host/notification.show': {
+      const message = typeof p.message === 'string' ? p.message : String(p.title ?? '');
+      if (message) this.opts.notify(message);
+      return true;
+    }
+    default:
+      throw new Error(`宿主方法不存在：${method}`);
+    }
+  }
+
+  private handlePluginLog(runtime: PluginRuntime, prefix: string, text: string): void {
+    const line = `${runtime.info.manifest.id} ${prefix} ${text}`;
+    // 插件日志不打断用户，只进主进程 stderr；崩溃错误另行展示
+    console.error(`[plugin] ${line}`);
+  }
+
+  /** 插件配置全量（握手快照） */
+  private configSnapshotFor(id: string): Record<string, unknown> {
+    const runtime = this.runtimes.get(id);
+    const out: Record<string, unknown> = {};
+    if (!runtime) return out;
+    for (const setting of runtime.info.manifest.contributes.settings) {
+      out[setting.id] = this.getConfig(id, setting.id);
+    }
+    return out;
+  }
+
+  private broadcastConfigSnapshot(id: string): void {
+    const runtime = this.runtimes.get(id);
+    runtime?.peer?.notify('event/configChanged', { config: this.configSnapshotFor(id) });
+  }
+}

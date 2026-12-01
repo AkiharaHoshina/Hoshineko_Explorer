@@ -116,7 +116,7 @@ export interface SettingsSearchGroup {
  * `overrides` 用于非设置项分类——「关于」页是版本/贡献者/项目地址等信息展示，
  * 没有索引行，固定显示 2。
  */
-const CATEGORY_COUNT_OVERRIDES: Record<string, number> = { about: 2 };
+const CATEGORY_COUNT_OVERRIDES: Record<string, number> = { about: 2, plugins: 1 };
 
 /** 取某设置分类的项目数（卡片第三行） */
 export function settingsCategoryCount(catId: string): number {

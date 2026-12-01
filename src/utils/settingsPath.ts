@@ -34,6 +34,7 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
   { id: 'shortcut', labelKey: 'settings.cat_shortcut', icon: 'bolt' },
   { id: 'i18n', labelKey: 'settings.cat_i18n', icon: 'translate' },
   { id: 'defaultrecovery', labelKey: 'settings.cat_defaults', icon: 'restart_alt' },
+  { id: 'plugins', labelKey: 'settings.cat_plugins', icon: 'extension' },
   { id: 'about', labelKey: 'settings.cat_about', icon: 'info' },
 ];
 

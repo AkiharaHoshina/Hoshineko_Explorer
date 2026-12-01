@@ -1,0 +1,59 @@
+/**
+ * 插件 v1 IPC。
+ *
+ * - `plugins:list`：扫描目录并返回 manifest + 运行状态；
+ * - `plugins:set-enabled`：启停插件（启停结果由 `plugins:changed` 广播）；
+ * - `plugins:call`：渲染层 → 主进程 → 插件后端（JSON-RPC）；
+ * - `plugins:config-get/set`：插件自己的 `plugins.<id>.*` 配置命名空间。
+ *
+ * 设计见 `docs/插件体系可行性报告.md` §四/§六/§七。
+ */
+import { ipcMain } from 'electron';
+import type { PluginHost, PluginInfo } from '../plugins/host';
+
+/** IPC 层错误（渲染层按 message 展示） */
+function fail(message: string): { ok: false; error: string } {
+  return { ok: false, error: message };
+}
+
+export function registerPluginHandlers(host: PluginHost): void {
+  ipcMain.handle('plugins:list', (): PluginInfo[] => host.list());
+
+  ipcMain.handle('plugins:set-enabled', (_event, id: unknown, enabled: unknown) => {
+    if (typeof id !== 'string' || typeof enabled !== 'boolean') return fail('参数非法');
+    const info = host.setEnabled(id, enabled);
+    return info ?? fail('插件不存在');
+  });
+
+  ipcMain.handle('plugins:call', async (_event, id: unknown, method: unknown, params: unknown) => {
+    if (typeof id !== 'string' || typeof method !== 'string' || !method) return fail('参数非法');
+    try {
+      const result = await host.call(id, method, params);
+      return { ok: true, result };
+    } catch (error) {
+      return fail((error as Error)?.message ?? String(error));
+    }
+  });
+
+  ipcMain.handle('plugins:install', (_event, dir: unknown) => {
+    if (typeof dir !== 'string' || !dir) return fail('参数非法');
+    const result = host.installFromDirectory(dir);
+    return 'error' in result && result.error ? fail(result.error) : result;
+  });
+
+  ipcMain.handle('plugins:uninstall', (_event, id: unknown) => {
+    if (typeof id !== 'string' || !id) return fail('参数非法');
+    return host.uninstall(id);
+  });
+
+  ipcMain.handle('plugins:config-get', (_event, id: unknown, key: unknown) => {
+    if (typeof id !== 'string' || typeof key !== 'string') return fail('参数非法');
+    return { ok: true, value: host.getConfig(id, key) };
+  });
+
+  ipcMain.handle('plugins:config-set', (_event, id: unknown, key: unknown, value: unknown) => {
+    if (typeof id !== 'string' || typeof key !== 'string') return fail('参数非法');
+    const error = host.setConfig(id, key, value);
+    return error ? fail(error) : { ok: true };
+  });
+}

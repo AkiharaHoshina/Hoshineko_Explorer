@@ -26,6 +26,7 @@ export type KeyboardZoneId =
   | 'dashboard-pinned'
   | 'dashboard-recent'
   | 'settings'
+  | 'plugin'
   | 'files'
   | 'search-back'
   | 'search-submit'
@@ -81,6 +82,7 @@ const ZONE_ORDER: KeyboardZoneId[] = [
   'dashboard-pinned',
   'dashboard-recent',
   'settings',
+  'plugin',
   'files',
 ];
 

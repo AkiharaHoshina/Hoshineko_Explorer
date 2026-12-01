@@ -119,6 +119,19 @@ contextBridge.exposeInMainWorld('electron', {
    */
   configSet: (patch: Record<string, unknown>, expectedRevision?: number) =>
     ipcRenderer.invoke('config:set', patch, expectedRevision) as Promise<ConfigSetResult>,
+  // ── 插件 v1（v5.x）────────────────────────────────────────────────────
+  pluginsList: () => ipcRenderer.invoke('plugins:list'),
+  pluginsSetEnabled: (id: string, enabled: boolean) => ipcRenderer.invoke('plugins:set-enabled', id, enabled),
+  pluginsCall: (id: string, method: string, params?: unknown) => ipcRenderer.invoke('plugins:call', id, method, params),
+  pluginsInstall: (dir: string) => ipcRenderer.invoke('plugins:install', dir),
+  pluginsUninstall: (id: string) => ipcRenderer.invoke('plugins:uninstall', id),
+  pluginsConfigGet: (id: string, key: string) => ipcRenderer.invoke('plugins:config-get', id, key),
+  pluginsConfigSet: (id: string, key: string, value: unknown) => ipcRenderer.invoke('plugins:config-set', id, key, value),
+  onPluginsChanged: (callback: (list: unknown[]) => void) => {
+    const handler = (_: Electron.IpcRendererEvent, list: unknown[]) => callback(list);
+    ipcRenderer.on('plugins:changed', handler);
+    return () => ipcRenderer.removeListener('plugins:changed', handler);
+  },
   /**
    * 恢复默认设置：删除所有设置类配置键（主进程侧按 schema 的 `part` 判定）。
    *

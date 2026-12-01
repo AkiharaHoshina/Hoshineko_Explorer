@@ -30,7 +30,7 @@ const { ipcMain } = require('electron');
     await h.sleep(600);
 
     await h.openSettingsPage(win);
-    h.assert.strictEqual((await h.js(win, `document.querySelectorAll('.settings-category-card').length`)).value, 9, '根页应有 9 张分类卡片（对象面板/内建终端已并入导航）');
+    h.assert.strictEqual((await h.js(win, `document.querySelectorAll('.settings-category-card').length`)).value, 10, '根页应有 10 张分类卡片（对象面板/内建终端已并入导航，插件独立成卡）');
 
     // review 29.3：地址栏 → 标题间隔与对象面板完全一致（几何断言——
     // 对象页/设置页的 object-panel-header 顶边与顶栏底边间隙相等）
@@ -611,7 +611,7 @@ const { ipcMain } = require('electron');
     await h.waitFor(win, `!!document.querySelector('.file-list-item')`);
     await h.sleep(600);
     await h.openSettingsPage(win);
-    await h.waitFor(win, `document.querySelectorAll('.settings-category-card').length >= 9`, { timeout: 8000 });
+    await h.waitFor(win, `document.querySelectorAll('.settings-category-card').length >= 10`, { timeout: 8000 });
 
     // 菜单项正则（按 index 断言：打开/固定到侧边栏/固定到仪表盘恰三项）
     const OPEN_RE = /打开|開く|Open/;
@@ -699,7 +699,7 @@ const { ipcMain } = require('electron');
 
     // ⑤ 固定到仪表盘 → 仪表盘条目出现，点击导航到分类页
     await h.openSettingsPage(win);
-    await h.waitFor(win, `document.querySelectorAll('.settings-category-card').length >= 9`, { timeout: 8000 });
+    await h.waitFor(win, `document.querySelectorAll('.settings-category-card').length >= 10`, { timeout: 8000 });
     await openCardMenu('^(导航|Navigation)$');
     await clickMenuItemAt(2);
     await h.js(win, `[...document.querySelectorAll('.sidebar-item')].find((x) => x.querySelector('md-icon')?.textContent === 'dashboard')?.click()`, true);

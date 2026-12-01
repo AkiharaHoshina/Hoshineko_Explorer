@@ -53,6 +53,7 @@ const DIST_ELECTRON = path.join(ROOT, 'dist-electron');
 protocol.registerSchemesAsPrivileged([
   { scheme: 'media', privileges: { secure: true, supportFetchAPI: true, bypassCSP: true } },
   { scheme: 'preview', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, bypassCSP: true } },
+  { scheme: 'hoshineko-plugin', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
 
 /**
@@ -140,6 +141,8 @@ function setPickerConfigInjection(enabled) {
  * @type {null | { snapshot: () => any, get: (key: string) => unknown }}
  */
 let harnessConfigStore = null;
+/** 插件 v1 宿主（harness，与 main.ts 同一条接线） */
+let harnessPluginHost = null;
 
 /**
  * 服务模式配置快照模拟（v0 步 6b）：置 true 后新建窗口的 preload 会拿到
@@ -353,6 +356,32 @@ function registerIpc() {
     event.returnValue = configStore.migrate(legacy);
   });
   // 恢复默认：删除所有 settings 键（与 main.ts 的 config:reset-settings 同步）
+  // 插件 v1 宿主：目录放沙箱，测试可写 manifest/backend/UI 后经 UI 或
+  // pluginsSetEnabled 启用；配置读写走同一个 configStore。
+  const { PluginHost } = require(path.join(DIST_ELECTRON, 'plugins/host.js'));
+  const pluginsDir = process.env.HOSHINEKO_PLUGINS_DIR || path.join(app.getPath('userData'), 'plugins');
+  harnessPluginHost = new PluginHost({
+    pluginsDir,
+    dataDir: process.env.HOSHINEKO_PLUGIN_DATA_DIR || path.join(app.getPath('userData'), 'plugins-data'),
+    stateFile: path.join(configDir, 'plugins-state.json'),
+    getConfigValue: (key) => configStore.get(key),
+    setConfigValue: (key, value) => {
+      const result = configStore.set({ [key]: value });
+      if (!result.ok) return result.message || result.code;
+      if (typeof broadcastPatch === 'function') broadcastPatch({ [key]: value }, result.revision);
+      return null;
+    },
+    notify: (message) => { if (process.env.HOSHINEKO_E2E_DEBUG) console.log('[plugin]', message); },
+    onChange: () => {
+      const list = harnessPluginHost.list();
+      for (const win of getWindows()) {
+        if (!win.isDestroyed()) win.webContents.send('plugins:changed', list);
+      }
+    },
+    locale: () => 'zh-CN',
+  });
+  require(path.join(DIST_ELECTRON, 'handlers/plugins.js')).registerPluginHandlers(harnessPluginHost);
+
   const { CONFIG_KEYS } = require(path.join(DIST_ELECTRON, 'config/schema.js'));
   // 种配置助手：走真实 store 校验与广播（等价于「用户上次会话改过这个键」）
   setConfigImpl = (patch) => {
@@ -568,6 +597,10 @@ function registerProtocols() {
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
     'base64',
   );
+
+  if (harnessPluginHost) {
+    require(path.join(DIST_ELECTRON, 'plugins/protocol.js')).registerPluginProtocol(harnessPluginHost);
+  }
 
   protocol.handle('media', async (request) => {
     // 与 main.ts media 协议同步：URL 形态 `media://<路径>[?v=<世代>&s=<尺寸>]`，
@@ -1672,6 +1705,8 @@ module.exports = {
   finish,
   tempDir,
   newWindowCalls,
+  get pluginHost() { return harnessPluginHost; },
+  get pluginsDir() { return process.env.HOSHINEKO_PLUGINS_DIR || require('path').join(app.getPath('userData'), 'plugins'); },
   makeFileTree,
   makeZip,
   minimalPdfBytes,

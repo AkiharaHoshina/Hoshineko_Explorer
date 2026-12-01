@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { cleanupTempFiles, ensurePrivateDir, readJsonFile, writeJsonAtomic } from './config/atomicFile';
-import { CONFIG_KEYS, isConfigKey, validateValue, type ConfigKey, type ConfigPart } from './config/schema';
+import { isAllowedConfigKey, isConfigKey, configPartOf, validateAllowedValue, validateValue, type ConfigPart } from './config/schema';
 
 /** 信封格式版本；结构变化时递增并写迁移 */
 const ENVELOPE_SCHEMA = 1;
@@ -376,11 +376,11 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
   function sanitize(raw: Record<string, unknown>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(raw)) {
-      if (!isConfigKey(key)) {
+      if (!isAllowedConfigKey(key)) {
         rejectedKeys.add(key);
         continue;
       }
-      if (validateValue(key, value) !== null) {
+      if (validateAllowedValue(key, value) !== null) {
         rejectedKeys.add(key);
         continue;
       }
@@ -440,8 +440,8 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
    */
   function validatePatch(patch: Record<string, unknown>): ConfigSetResult | null {
     for (const [key, value] of Object.entries(patch)) {
-      if (!isConfigKey(key)) return { ok: false, code: 'INVALID_KEY', key };
-      const message = validateValue(key, value);
+      if (!isAllowedConfigKey(key)) return { ok: false, code: 'INVALID_KEY', key };
+      const message = validateAllowedValue(key, value);
       if (message !== null) return { ok: false, code: 'INVALID_VALUE', key, message };
     }
     return null;
@@ -533,7 +533,7 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
     // 按归属文件分组：一次 patch 可能同时触及两个文件
     const grouped: Record<ConfigPart, Record<string, unknown>> = { settings: {}, state: {} };
     for (const [key, value] of Object.entries(patch)) {
-      const part = CONFIG_KEYS[key as ConfigKey].part;
+      const part = configPartOf(key);
       grouped[part][key] = value;
     }
 
@@ -553,13 +553,13 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
   function unset(keys: string[]): ConfigSetResult {
     ensureLoaded();
     for (const key of keys) {
-      if (!isConfigKey(key)) return { ok: false, code: 'INVALID_KEY', key };
+      if (!isAllowedConfigKey(key)) return { ok: false, code: 'INVALID_KEY', key };
     }
 
     const targets: Partial<Record<ConfigPart, Record<string, unknown>>> = {};
     for (const part of PART_ORDER) {
       const present = keys.filter(
-        (key) => CONFIG_KEYS[key as ConfigKey].part === part && key in parts[part].values,
+        (key) => configPartOf(key) === part && key in parts[part].values,
       );
       if (present.length === 0) continue;
       const values = { ...parts[part].values };
@@ -681,12 +681,12 @@ export function createConfigStore(options: { dir: string; now?: () => number }):
     snapshot,
     has(key: string): boolean {
       ensureLoaded();
-      if (!isConfigKey(key)) return false;
+      if (!isAllowedConfigKey(key)) return false;
       return key in mergedValues();
     },
     get<T = unknown>(key: string): T | undefined {
       ensureLoaded();
-      if (!isConfigKey(key)) return undefined;
+      if (!isAllowedConfigKey(key)) return undefined;
       const values = mergedValues();
       if (!(key in values)) return undefined;
       return structuredClone(values[key]) as T;

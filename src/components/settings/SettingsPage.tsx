@@ -28,6 +28,7 @@ import {
   AboutSettings,
   ExperimentalSettings,
 } from './SettingsCategoryPages';
+import { PluginsSettings } from './PluginsSettings';
 // 设置页复用对象面板的 .object-panel-header/.object-panel-title/
 // .object-search-* 类；ObjectPanel 现在是懒加载组件，它的 CSS 只在对象页
 // 首次打开时随 chunk 注入。设置页必须 eager 引入这份共享样式，否则标题
@@ -458,6 +459,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ path, isActive, onNa
     case 'shortcut': return <ShortcutSettings />;
     case 'i18n': return <I18nSettings />;
     case 'defaultrecovery': return <DefaultsSettings />;
+    case 'plugins': return <PluginsSettings onNavigate={onNavigate} />;
     case 'about': return <AboutSettings />;
     case 'experimental': return <ExperimentalSettings />;
     default: return null;
