@@ -200,6 +200,15 @@ export const FilePicker: React.FC = () => {
    * 与主窗口双向同步。
    */
   const [sortControlsCollapsedOverride, setSortControlsCollapsedOverride] = useState<boolean | null>(null);
+  /**
+   * 排序/分组会话覆盖：服务模式下注入的 viewPrefs 优先于本地
+   * localStorage（写本地不会改变显示）。排序字段/方向/分组任何一项
+   * 调整时写入覆盖值让当前窗口立即生效；收到新广播即清除（主窗口
+   * 重新权威）。GUI 模式无注入，只写共享配置。
+   */
+  const [sortByOverride, setSortByOverride] = useState<'name' | 'size' | 'date' | null>(null);
+  const [sortOrderOverride, setSortOrderOverride] = useState<'asc' | 'desc' | null>(null);
+  const [groupingOverride, setGroupingOverride] = useState<boolean | null>(null);
 
   useEffect(() => {
     const offPrefs = window.electron?.onPickerViewPrefsChanged?.((prefs) => {
@@ -207,6 +216,9 @@ export const FilePicker: React.FC = () => {
       setIconSizeOverride(null);
       setViewModeOverride(null);
       setSortControlsCollapsedOverride(null);
+      setSortByOverride(null);
+      setSortOrderOverride(null);
+      setGroupingOverride(null);
       setLiveViewPrefs(prefs);
     });
     const offPinned = window.electron?.onPickerPinnedDirsChanged?.((dirs) => {
@@ -232,7 +244,8 @@ export const FilePicker: React.FC = () => {
    * 停在默认网格）；GUI 模式两者皆无，回落同一份配置（config:changed
    * 实时同步）。分类/排序随主窗口立即同步（立即
    * 同步组，见 docs/选择器同步规则.md）：注入值存在时优先生效——选择器内的
-   * 调整写本地 localStorage，下一次主窗口变化即覆盖。
+   * 排序/分组调整同时写会话覆盖，当前窗口立即重排；下一次主窗口
+   * 变化（广播）即清除覆盖。
    */
   const viewPrefs: PickerViewPrefs | undefined = liveViewPrefs === undefined
     ? config?.viewPrefs
@@ -245,10 +258,10 @@ export const FilePicker: React.FC = () => {
   const [localSortBy, setLocalSortBy] = useLocalStorage<'name' | 'size' | 'date'>('settings.sortBy', 'name');
   const [localSortOrder, setLocalSortOrder] = useLocalStorage<'asc' | 'desc'>('settings.sortOrder', 'asc');
   const [localGroupingEnabled, setLocalGroupingEnabled] = useLocalStorage<boolean>('settings.groupingEnabled', true);
-  /** 有效分类/排序：注入（配置派生）优先，GUI 模式回落共享配置 */
-  const sortBy = viewPrefs?.sortBy ?? localSortBy;
-  const sortOrder = viewPrefs?.sortOrder ?? localSortOrder;
-  const groupingEnabled = viewPrefs?.groupingEnabled ?? localGroupingEnabled;
+  /** 有效分类/排序：会话覆盖 > 注入（配置派生）> 本地配置 */
+  const sortBy = sortByOverride ?? viewPrefs?.sortBy ?? localSortBy;
+  const sortOrder = sortOrderOverride ?? viewPrefs?.sortOrder ?? localSortOrder;
+  const groupingEnabled = groupingOverride ?? viewPrefs?.groupingEnabled ?? localGroupingEnabled;
   /** 控件组折叠：会话覆盖 > 注入值 > 本地 localStorage（GUI 模式共享） */
   const [localSortControlsCollapsed, setLocalSortControlsCollapsed] = useLocalStorage<boolean>('settings.sortControlsCollapsed', false);
   const sortControlsCollapsed = sortControlsCollapsedOverride ?? viewPrefs?.sortControlsCollapsed ?? localSortControlsCollapsed;
@@ -308,6 +321,28 @@ export const FilePicker: React.FC = () => {
     setLocalSortControlsCollapsed(collapsed);
     if (viewPrefs) setSortControlsCollapsedOverride(collapsed);
   }, [setLocalSortControlsCollapsed, viewPrefs]);
+
+  /**
+   * 排序字段/方向切换：写本地 settings.sortBy/sortOrder（GUI 模式经
+   * config:changed 与主窗口双向同步）；服务模式注入 viewPrefs 优先，
+   * 同时写会话覆盖让当前窗口立即生效（下一次主窗口变化即清除）。
+   */
+  const handleSortByChange = useCallback((by: 'name' | 'size' | 'date') => {
+    setLocalSortBy(by);
+    if (viewPrefs) setSortByOverride(by);
+  }, [setLocalSortBy, viewPrefs]);
+
+  const handleSortOrderChange = useCallback((order: 'asc' | 'desc') => {
+    setLocalSortOrder(order);
+    if (viewPrefs) setSortOrderOverride(order);
+  }, [setLocalSortOrder, viewPrefs]);
+
+  /** 分组开关：同排序字段的会话覆盖语义 */
+  const handleGroupingToggle = useCallback(() => {
+    const next = !groupingEnabled;
+    setLocalGroupingEnabled(next);
+    if (viewPrefs) setGroupingOverride(next);
+  }, [groupingEnabled, setLocalGroupingEnabled, viewPrefs]);
 
   useEffect(() => {
     const handler = (e: WheelEvent) => {
@@ -1527,9 +1562,9 @@ export const FilePicker: React.FC = () => {
                 collapsed={effectiveSortControlsCollapsed}
                 autoCollapse={sortControlsAutoCollapse}
                 onCollapsedChange={handleSortControlsCollapsedChange}
-                onSortByChange={setLocalSortBy}
-                onSortOrderChange={setLocalSortOrder}
-                onGroupingToggle={() => setLocalGroupingEnabled(!groupingEnabled)}
+                onSortByChange={handleSortByChange}
+                onSortOrderChange={handleSortOrderChange}
+                onGroupingToggle={handleGroupingToggle}
                 onViewModeChange={handleViewModeChange}
               />
             </div>

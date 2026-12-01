@@ -1,5 +1,45 @@
 # 更新日志
 
+## v5.0.1002 — 贡献者顺序调整
+
+- 版本号升至 `5.0.1002`；AppImage 产物名变为
+  `HoshinekoFM-5.0.1002.AppImage` / `HoshinekoFM-5.0.1002-size.AppImage`。
+- 关于页贡献者顺序调整为：AkiharaHoshina → Akihara Saori → sb-child → bhimio1。
+
+## v5.0.1001 — 新增贡献者 Akihara Saori
+
+- 版本号升至 `5.0.1001`；AppImage 产物名变为
+  `HoshinekoFM-5.0.1001.AppImage` / `HoshinekoFM-5.0.1001-size.AppImage`。
+- 设置 → 关于 → 贡献者新增 **Akihara Saori**（头像 `assets/saori.jpg`，
+  交互与其余贡献者一致，点击打开其指定链接）。
+
+## v5.0.1000 — 测试阶段 Anyneko (Modular Experimental)
+
+- 版本号升至 `5.0.1000`；AppImage 产物名变为
+  `HoshinekoFM-5.0.1000.AppImage` / `HoshinekoFM-5.0.1000-size.AppImage`。
+- 测试阶段名称改为 **Anyneko (Modular Experimental)**（设置 → 关于 → 测试阶段）。
+- 本版起代码基线为配置存储 v0 + pnpm workspace + `packages/ui` 拆包后的主线。
+
+## v4.0.1002 — 挂载点角标跟随实心图标并做边缘适配
+
+- 版本号升至 `4.0.1002`；AppImage 产物名变为
+  `HoshinekoFM-4.0.1002.AppImage` / `HoshinekoFM-4.0.1002-size.AppImage`。
+- 文件区挂载点目录右下角的 `hard_drive` 角标此前恒为描边，与实心父图标
+  风格不一致；现跟随「实心图标」设置（`filled={filledIcons}`）。
+- 角标**边缘适配**：偏移与字号按图标尺寸等比缩放并收在图标盒内
+  （原先固定 `bottom:-1px/right:-2px`，大图标下会被 grid item 的
+  `overflow:hidden` 裁切）；新增 surface 色描边
+  （`paint-order: stroke fill`），与实心父图标重叠处仍可分辨。
+- e2e 128（新增）：根目录真实挂载点角标在实心开关下的 filled 状态、
+  非负偏移、字号下限与描边（种子走配置存储）。
+
+## v4.0.1001 — Portal 选择器排序/分组修复
+
+- 版本号升至 `4.0.1001`；AppImage 产物名变为
+  `HoshinekoFM-4.0.1001.AppImage` / `HoshinekoFM-4.0.1001-size.AppImage`。
+- **修复 Portal 选择器/保存器无法调整排序与分组**：服务模式下显示偏好由配置派生注入（`viewPrefs`），排序/分组按钮只写本地配置，显示值仍被注入值覆盖，表现为点击无反应。现与视图模式/图标大小一致增加会话覆盖（`sortBy/sortOrder/groupingOverride`），当前窗口立即重排；主窗口下次变更广播到达即清除覆盖。e2e 33 补断言。
+- **Portal 选择/保存链路复核**：经真实 xdg-desktop-portal → 桥 → `--portal-service` 全链路手动验证，OpenFile 返回 `file://` URI、SaveFile 返回目标 URI（含重名冲突覆盖/自动重命名）均正常；一键重装会重启 xdg-desktop-portal 与选择器服务，重启窗口期（约数秒）内的请求会失败，属预期。
+
 ## v4.0.1000 — 侧边栏「设置 / 对象」右键菜单
 
 - 版本号升至 `4.0.1000`；AppImage 产物名变为

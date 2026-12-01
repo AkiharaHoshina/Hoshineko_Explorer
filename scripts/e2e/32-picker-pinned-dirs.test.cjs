@@ -91,6 +91,10 @@ const path = require('path');
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     })()`);
+    // 翻页有 180ms 滑入动画（.sidebar-page[data-active]）：data-active 与
+    // rect>0 在动画第一帧就成立，立即点击在无头/软件渲染下会丢事件
+    // （实测 0ms 失败、≥100ms 通过；按动画时长留 220ms）
+    await h.sleep(220);
     await h.clickEl(picker, pinItem);
     await h.waitFor(picker, `!!document.querySelector('.file-list-item[data-path="${pin1}/a.txt"]')`);
     await h.js(picker, `window.electron.resolvePicker(null); true`);
