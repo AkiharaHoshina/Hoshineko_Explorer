@@ -1,5 +1,16 @@
 # 更新日志
 
+## v5.1.1001 — 配置 checksum 修复（最近访问重启丢失）
+
+- 版本号升至 `5.1.1001`；AppImage 产物名变为
+  `HoshinekoFM-5.1.1001.AppImage` / `HoshinekoFM-5.1.1001-size.AppImage`。
+- **修复配置写入后重启丢失（典型为最近访问）**：checksum 直接对内存值计算，
+  `Date` 被当成 `{}`，落盘却变成 ISO 字符串 → 下次启动 checksum 不匹配，
+  `state.json` 被隔离并从旧备份回退。
+- 现改为先做 JSON 往返再计算 checksum，信封写 `checksumVersion: 2`；
+  加载兼容无该字段的旧文件（`mtime` 按旧算法还原），现有配置不会被判损坏。
+- e2e 120 新增 TC-34/35；config-store 35/35 通过。
+
 ## v5.1.1000 — 关于页横幅
 
 - 版本号升至 `5.1.1000`；AppImage 产物名变为

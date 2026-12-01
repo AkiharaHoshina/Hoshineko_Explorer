@@ -554,6 +554,64 @@ test('TC-33 选择器注入 sanitize：非法整份丢弃（回 null，由调用
   );
 });
 
+test('TC-34 dashboard.recent 的 Date mtime 写入后可重开（checksum 覆盖 JSON 形态）', () => {
+  const dir = tempDir();
+  const store = createConfigStore({ dir });
+  store.set({
+    'dashboard.recent': [{
+      name: 'a.txt', path: '/tmp/a.txt', isDirectory: false, size: 1,
+      mtime: new Date('2026-12-01T12:00:00.000Z'), mime: null,
+    }],
+  });
+  const envelope = readJson(path.join(dir, 'state.json'));
+  assert.strictEqual(envelope.checksumVersion, 2);
+  assert.strictEqual(envelope.checksum, computeChecksum(envelope.values), 'checksum 必须按写入文件后的形态计算');
+  assert.strictEqual(envelope.values['dashboard.recent'][0].mtime, '2026-12-01T12:00:00.000Z');
+
+  const reopened = createConfigStore({ dir });
+  assert.strictEqual(reopened.snapshot().status, 'ok', '重开不应把文件判损坏');
+  assert.strictEqual(reopened.get('dashboard.recent')[0].path, '/tmp/a.txt');
+  assert.strictEqual(filesContaining(dir, 'state.json.bad-').length, 0, '不应产生 .bad 隔离文件');
+});
+
+test('TC-35 旧版 checksum（Date 当 {}）兼容：不隔离旧文件', () => {
+  const dir = tempDir();
+  createConfigStore({ dir }).set({
+    'dashboard.recent': [{
+      name: 'a.txt', path: '/tmp/a.txt', isDirectory: false, size: 1,
+      mtime: '2026-12-01T12:00:00.000Z', mime: null,
+    }],
+  });
+  const file = path.join(dir, 'state.json');
+  const envelope = readJson(file);
+  const legacy = (value) => {
+    if (Array.isArray(value)) return value.map(legacy);
+    if (value && typeof value === 'object') {
+      const out = {};
+      for (const [key, v] of Object.entries(value)) out[key] = key === 'mtime' ? {} : legacy(v);
+      return out;
+    }
+    return value;
+  };
+  const canonical = (value) => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === 'object') {
+      const out = {};
+      for (const key of Object.keys(value).sort()) out[key] = canonical(value[key]);
+      return out;
+    }
+    return value;
+  };
+  envelope.checksum = `sha256:${require('node:crypto').createHash('sha256')
+    .update(JSON.stringify(canonical(legacy(envelope.values)))).digest('hex')}`;
+  delete envelope.checksumVersion;
+  fs.writeFileSync(file, JSON.stringify(envelope));
+
+  const reopened = createConfigStore({ dir });
+  assert.strictEqual(reopened.snapshot().status, 'ok', '旧版 checksum 应被兼容接受');
+  assert.strictEqual(reopened.get('dashboard.recent')[0].path, '/tmp/a.txt');
+});
+
 // ── 运行 ────────────────────────────────────────────────────────────────────
 let failed = 0;
 for (const [name, fn] of cases) {
