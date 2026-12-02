@@ -1,5 +1,21 @@
 # 更新日志
 
+## v5.2.1009 — 插件 P0-D：Python 参考实现 + 跨语言 fixtures + 作者指南
+
+- 版本号升至 `5.2.1009`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1009.AppImage` / `HoshinekoFM-5.2.1009-size.AppImage`。
+- 新增 `packages/plugin-sdk-python/`（**标准库参考实现**）：UDS + 4 字节大端帧、token 握手、
+  `plugin/ping|activate|shutdown`、`event/fileChanged|configChanged`、`host/log|config|notification|fs.watch`
+  与 `plugin/ui.message`；`create_server()` 返回可阻塞的 `Server`，`PluginContext` 提供与 Node SDK
+  对应的上下文方法；支持有界停机与宿主断连。**不含** UI 直连与原生线程模型（文档已注明）。
+- **跨语言 fixtures**：Python 测试读取与 Node SDK 相同的 `contracts/fixtures/*.json`，验证帧
+  编解码、协议版本、方法表；另有一致性测试「真实 UDS + 假宿主」覆盖握手、心跳、业务方法、
+  错误透传、事件、`host/*` 调用、正常停机、宿主断连、错误 token（12 例）。
+- **作者文档**：新增 `docs/插件作者指南.md`（五分钟 create/build/pack/install、manifest 字段、
+  Node/Python 后端、UI 约束、限额与错误码、调试与发布清单）。
+- `pnpm run test:plugins` 现在同时执行 Node（36 + 10）、宿主（25）与 Python（12）测试；
+  `test:plugins-python` 可单独运行（需要系统 `python3`）。
+
 ## v5.2.1008 — 插件 zip 安装使用私有快照（读取期间防替换）
 
 - 版本号升至 `5.2.1008`；AppImage 产物名变为
