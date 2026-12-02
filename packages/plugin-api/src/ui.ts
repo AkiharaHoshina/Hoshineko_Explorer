@@ -7,6 +7,9 @@
  */
 import type { Json } from './protocol';
 
+/** 重新导出 JSON 值类型，UI 侧只需依赖 `/ui` 子路径。 */
+export type { Json };
+
 /** 调用选项（本地控制，不跨进程序列化）。 */
 export interface CallOptions {
   /** 单次请求超时；受宿主上限约束。 */

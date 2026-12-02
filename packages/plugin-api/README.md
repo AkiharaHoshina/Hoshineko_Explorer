@@ -8,8 +8,9 @@
 
 ## 状态
 
-- 类型已落地，但**尚未接线**：`src/components/PluginView.tsx` 仍用自己的
-  `PluginUiApi`；下一步应改为 `implements`/类型断言本包，防止漂移。
+- **已接线**：`src/components/PluginView.tsx` 直接使用本包的 `PluginUiApi`，在构造 API 时
+  用适配器把 IPC 的 `unknown` 窄化为 `Json`；`useLocale` 因 Locale 联合类型用显式断言透传。
+  改动保持运行时行为不变（e2e 129 / 131 / 样例 smoke 均通过）。
 - 暂无构建产物与 `.d.ts`（沿用 UI 包「发布源码」的约定）；发布前再补 declaration build。
 - 生成器尚未实现：当前类型是手写，后续目标是从 `contracts/` 生成 DTO，
   生成物有 diff 则 CI 失败。
