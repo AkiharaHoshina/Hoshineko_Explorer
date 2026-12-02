@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url);
 const { inspectArchive, extractArchive, normalizeArchivePath, ArchiveError } = require(
   '../../dist-electron/plugins/archive.js',
 );
-const { prepareArchiveToStage, scanPluginTree } = require('../../dist-electron/plugins/install.js');
+const { copyPluginTree, prepareArchiveToStage, scanPluginTree } = require('../../dist-electron/plugins/install.js');
 
 /** 临时目录（测试结束删除） */
 function tempDir(prefix = 'hoshineko-p0c-') {
@@ -33,7 +33,7 @@ function tempDir(prefix = 'hoshineko-p0c-') {
  * @param {Array<{ name: string, data?: Buffer | string, mode?: number, flags?: number, method?: number, declaredSize?: number, declaredCrc?: number }>} entries - 条目。
  * @returns {Buffer} 归档字节。
  */
-function buildZip(entries) {
+function buildZip(entries, options = {}) {
   const local = [];
   const central = [];
   let offset = 0;
@@ -54,6 +54,8 @@ function buildZip(entries) {
     header.writeUInt32LE(body.length, 18);
     header.writeUInt32LE(usize, 22);
     header.writeUInt16LE(name.length, 26);
+    // 可单独伪造本地头 CRC（中央目录仍用真实值）
+    if (entry.localCrc !== undefined) header.writeUInt32LE(entry.localCrc, 14);
     local.push(header, name, body);
     central.push({
       name,
@@ -87,19 +89,21 @@ function buildZip(entries) {
     offset += header.length + entry.name.length;
   }
 
+  const comment = options.comment ?? Buffer.alloc(0);
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
   eocd.writeUInt16LE(central.length, 8);
   eocd.writeUInt16LE(central.length, 10);
   eocd.writeUInt32LE(offset - cdStart, 12);
   eocd.writeUInt32LE(cdStart, 16);
-  return Buffer.concat([...local, ...cd, eocd]);
+  eocd.writeUInt16LE(comment.length, 20);
+  return Buffer.concat([...local, ...cd, eocd, comment]);
 }
 
 /** 写一个 zip 到临时目录 */
-function writeZip(name, entries) {
+function writeZip(name, entries, options = {}) {
   const file = path.join(tempDir(), name);
-  fs.writeFileSync(file, buildZip(entries));
+  fs.writeFileSync(file, buildZip(entries, options));
   return file;
 }
 
@@ -268,6 +272,65 @@ test('extract：内容/权限/哈希正确，CRC 与声明大小不信任', asyn
   await rejectsWith(() => extractArchive(lying, lyingInspection, tempDir()), /超过声明|实际大小与声明不符/);
 });
 
+test('extract：零压缩数据不能绕过大小/CRC 校验', async () => {
+  const lying = writeZip('zero-csize.zip', [
+    { name: 'manifest.json', data: '{}' },
+    { name: 'empty-but-not.bin', data: '', declaredSize: 10 },
+  ]);
+  await rejectsWith(() => inspectArchive(lying), /缺少压缩数据|大小与声明不符/);
+});
+
+test('extract：本地头 CRC 与中央目录不一致时拒绝', async () => {
+  const zip = writeZip('local-crc.zip', pluginFiles().map((entry) => ({ ...entry, localCrc: 0 })));
+  const inspection = await inspectArchive(zip);
+  await rejectsWith(() => extractArchive(zip, inspection, tempDir()), /本地文件头的 CRC\/大小与中央目录不一致/);
+});
+
+test('inspect：祖先为文件时拒绝（相邻排序不够）', async () => {
+  const zip = writeZip('ancestor.zip', pluginFiles().concat([
+    { name: 'a', data: 'file' },
+    { name: 'a-', data: 'file' },
+    { name: 'a/b', data: 'nested' },
+  ]));
+  await rejectsWith(() => inspectArchive(zip), /文件与目录同名/);
+});
+
+test('inspect：隐式目录计入节点预算', async () => {
+  const entries = [{ name: 'manifest.json', data: '{}' }];
+  for (let i = 0; i < 6; i += 1) entries.push({ name: `d${i}/e${i}/f.bin`, data: 'x' });
+  await rejectsWith(() => inspectArchive(writeZip('nodes.zip', entries), { nodeBudget: 10 }), /文件系统节点超过 10 个/);
+});
+
+test('inspect：注释里的伪 EOCD 不会遮蔽真实 EOCD', async () => {
+  // 注释最后 22 字节是一个「自洽」的伪 EOCD（条目数 0、目录偏移 0）
+  const fake = Buffer.alloc(22);
+  fake.writeUInt32LE(0x06054b50, 0);
+  const zip = writeZip('fake-eocd.zip', pluginFiles(), { comment: fake });
+  const inspection = await inspectArchive(zip);
+  assert.equal(inspection.manifestEntry.path, 'manifest.json');
+});
+
+test('extract：进行中取消会终止并保留部分文件由调用方清理', async () => {
+  const zip = writeZip('abort-mid.zip', pluginFiles().concat(
+    Array.from({ length: 8 }, (_, i) => ({ name: `ui/extra-${i}.js`, data: `export const x${i} = ${i};\n` })),
+  ));
+  const inspection = await inspectArchive(zip);
+  const dest = tempDir();
+  const controller = new AbortController();
+  let seen = 0;
+  await rejectsWith(
+    () => extractArchive(zip, inspection, dest, {
+      signal: controller.signal,
+      onProgress: () => {
+        seen += 1;
+        if (seen === 2) controller.abort();
+      },
+    }),
+    /安装已取消/,
+  );
+  assert.ok(fs.readdirSync(dest).length > 0, '取消前已写出的文件应留在 staging 由调用方清理');
+});
+
 test('extract：已取消的信号立即失败且不写文件', async () => {
   const zip = writeZip('abort.zip', pluginFiles());
   const inspection = await inspectArchive(zip);
@@ -376,6 +439,59 @@ test('prepareArchiveToStage：integrity.json 校验哈希/集合/权限', async 
   );
 });
 
+test('prepareArchiveToStage：integrity 不能记录目录/结尾斜杠', async () => {
+  const files = pluginFiles();
+  const integrity = {
+    algorithm: 'sha256',
+    files: [{ path: 'ui/', size: 0, mode: '0644', sha256: '0'.repeat(64) }],
+  };
+  await rejectsWith(
+    () => prepareArchiveToStage({
+      zipPath: writeZip('integrity-dir.zip', files.concat([{ name: 'integrity.json', data: JSON.stringify(integrity) }])),
+      stageDir: tempDir(),
+      checkCompatibility: () => ({ ok: true }),
+    }),
+    /只能记录文件/,
+  );
+});
+
+test('严格 manifest：权限表/engines 空值/contributes:null', async () => {
+  const tooMany = manifest();
+  tooMany.permissions = Array.from({ length: 65 }, (_, i) => `p${i}`);
+  await rejectsWith(
+    () => prepareArchiveToStage({ zipPath: writeZip('perm-many.zip', pluginFiles(tooMany)), stageDir: tempDir(), checkCompatibility: () => ({ ok: true }) }),
+    /permissions 最多 64 项/,
+  );
+
+  const duplicate = manifest();
+  duplicate.permissions = ['fs.read', 'fs.read'];
+  await rejectsWith(
+    () => prepareArchiveToStage({ zipPath: writeZip('perm-dup.zip', pluginFiles(duplicate)), stageDir: tempDir(), checkCompatibility: () => ({ ok: true }) }),
+    /permissions 重复/,
+  );
+
+  const emptyEngine = manifest({ engines: { hoshineko: '   ' } });
+  await rejectsWith(
+    () => prepareArchiveToStage({ zipPath: writeZip('engine-empty.zip', pluginFiles(emptyEngine)), stageDir: tempDir(), checkCompatibility: () => ({ ok: true }) }),
+    /engines\.hoshineko 必须是非空字符串/,
+  );
+
+  const nullContributes = manifest({ contributes: null });
+  await rejectsWith(
+    () => prepareArchiveToStage({ zipPath: writeZip('contributes-null.zip', pluginFiles(nullContributes)), stageDir: tempDir(), checkCompatibility: () => ({ ok: true }) }),
+    /contributes 必须是对象/,
+  );
+
+  const unknownPermission = manifest();
+  unknownPermission.permissions = ['fs.read', 'quantum.teleport'];
+  const prepared = await prepareArchiveToStage({
+    zipPath: writeZip('perm-unknown.zip', pluginFiles(unknownPermission)),
+    stageDir: tempDir(),
+    checkCompatibility: () => ({ ok: true }),
+  });
+  assert.ok(prepared.warnings.some((w) => /quantum\.teleport/.test(w)));
+});
+
 test('scanPluginTree：拒绝符号链接并统计哈希', async () => {
   const dir = tempDir();
   fs.mkdirSync(path.join(dir, 'sub'));
@@ -386,4 +502,25 @@ test('scanPluginTree：拒绝符号链接并统计哈希', async () => {
 
   fs.symlinkSync('/etc/passwd', path.join(dir, 'link'));
   await rejectsWith(() => scanPluginTree(dir), /符号链接/);
+});
+
+
+test('copyPluginTree：复制时计量并拒绝超限/符号链接/取消', async () => {
+  const source = tempDir();
+  fs.mkdirSync(path.join(source, 'sub'));
+  fs.writeFileSync(path.join(source, 'sub/a.bin'), Buffer.alloc(32, 1));
+  const target = tempDir();
+  const files = await copyPluginTree(source, target, {});
+  assert.deepEqual(files.map((file) => file.path), ['sub/a.bin']);
+  assert.equal(files[0].sha256, sha256(Buffer.alloc(32, 1)));
+
+  const tooBigTarget = tempDir();
+  await rejectsWith(() => copyPluginTree(source, tooBigTarget, { limits: { fileBytes: 8 } }), /单个文件超过/);
+
+  fs.symlinkSync('/etc/passwd', path.join(source, 'link'));
+  await rejectsWith(() => copyPluginTree(source, tempDir(), {}), /符号链接/);
+
+  const controller = new AbortController();
+  controller.abort();
+  await rejectsWith(() => copyPluginTree(source, tempDir(), { signal: controller.signal }), /安装已取消/);
 });

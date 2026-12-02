@@ -6,7 +6,8 @@
  * - 恶意/损坏包在写出 staging 前被拒绝：符号链接、缺少入口、integrity 哈希不符；
  * - 失败后插件目录里不留下半装好的目录或 `.staging-*` 残留；
  * - native 后端 zip 安装后执行位被恢复（0755），启用后可正常 RPC；
- * - 同 id 重复安装被拒绝；取消通道对未知 requestId 返回明确错误。
+ * - 同 id 重复安装被拒绝；取消通道对未知 requestId 返回明确错误；
+ * - 进行中的安装可被取消；真实 CLI `create` → `pack` 产物可直接安装。
  */
 const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
@@ -229,6 +230,44 @@ function assertNoStaging() {
     // ── 8) 取消通道：未知 requestId 返回明确错误 ──
     const cancel = (await h.js(win, `window.electron.pluginsInstallCancel('no-such-install')`)).value;
     h.assert.ok(cancel && cancel.ok === false && /没有正在进行的安装/.test(cancel.error ?? ''), `未知 requestId 应返回错误（实际 ${JSON.stringify(cancel)}）`);
+
+    // ── 9) 进行中的安装可被取消：大包 + 轮询取消直到命中 ──
+    const bigDir = writePlugin('dev.e2e.zip.cancel');
+    fs.mkdirSync(path.join(bigDir, 'ui'), { recursive: true });
+    for (let i = 0; i < 2000; i += 1) {
+      fs.writeFileSync(path.join(bigDir, 'ui', `chunk-${String(i).padStart(4, '0')}.js`), `export const n = ${i};\n`);
+    }
+    const cancelZip = makeZip(bigDir, 'cancel.zip');
+    const cancelRun = (await h.js(win, `(async () => {
+      const id = 'e2e-cancel-' + Date.now();
+      const installing = window.electron.pluginsInstallZip(${JSON.stringify(cancelZip)}, id);
+      let cancelled = false;
+      for (let i = 0; i < 200 && !cancelled; i += 1) {
+        const res = await window.electron.pluginsInstallCancel(id);
+        if (res && res.ok) cancelled = true;
+        else await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const result = await installing;
+      return { cancelled, result };
+    })()`, true)).value;
+    h.assert.equal(cancelRun.cancelled, true, `应能命中进行中的安装（实际 ${JSON.stringify(cancelRun)}）`);
+    h.assert.ok(cancelRun.result && cancelRun.result.ok === false && /已取消/.test(cancelRun.result.error ?? ''), `取消后应返回已取消（实际 ${JSON.stringify(cancelRun)}）`);
+    h.assert.equal(fs.existsSync(path.join(ROOT, 'dev.e2e.zip.cancel')), false, '取消后不应落盘');
+    assertNoStaging();
+
+    // ── 10) 真实 CLI 产物（create → pack）能直接安装 ──
+    const cli = path.join(__dirname, '..', '..', 'packages', 'plugin-cli', 'src', 'cli.js');
+    const cliRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-e2e-cli-'));
+    // e2e 跑在 Electron 主进程里：process.execPath 是 electron，必须用 RUN_AS_NODE 才当 node 用
+    const cliEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+    execFileSync(process.execPath, [cli, 'create', 'clihello'], { cwd: cliRoot, env: cliEnv, stdio: 'ignore' });
+    const project = path.join(cliRoot, 'clihello');
+    execFileSync(process.execPath, [cli, 'pack'], { cwd: project, env: cliEnv, stdio: 'ignore' });
+    const packed = fs.readdirSync(project).find((name) => name.endsWith('.zip'));
+    h.assert.ok(packed, 'CLI pack 应产出 zip');
+    const cliResult = (await h.js(win, `window.electron.pluginsInstallZip(${JSON.stringify(path.join(project, packed))})`)).value;
+    h.assert.ok(cliResult && cliResult.manifest && cliResult.manifest.id === 'dev.example.clihello', `CLI 产物应安装成功（实际 ${JSON.stringify(cliResult)}）`);
+    h.assert.ok(fs.existsSync(path.join(ROOT, 'dev.example.clihello', 'integrity.json')), 'CLI 产物应带 integrity.json');
 
     // 安装失败的包不应出现在插件列表里
     const listed = (await h.js(win, `window.electron.pluginsList().then((l) => l.map((p) => p.manifest.id))`)).value;

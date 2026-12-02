@@ -45,22 +45,34 @@ export function registerPluginHandlers(host: PluginHost): void {
     return 'error' in result && result.error ? fail(result.error) : result;
   });
 
-  ipcMain.handle('plugins:install-zip', async (_event, zipPath: unknown, requestId: unknown) => {
+  ipcMain.handle('plugins:install-zip', async (event, zipPath: unknown, requestId: unknown) => {
     if (typeof zipPath !== 'string' || !zipPath) return fail('参数非法');
-    const key = typeof requestId === 'string' ? requestId.slice(0, 128) : '';
+    const rawId = typeof requestId === 'string' ? requestId : '';
+    if (rawId.length > 200) return fail('requestId 过长');
+    // 取消句柄绑定到发起窗口：不同窗口用同一个 id 也不会互相取消/覆盖
+    const key = rawId ? `${event.sender.id}\u0000${rawId}` : '';
+    if (key && installs.has(key)) return fail('该安装请求已在进行中');
     const controller = new AbortController();
-    if (key) installs.set(key, controller);
+    /** 窗口关闭时终止安装，避免后台继续读写 staging */
+    const onDestroyed = (): void => controller.abort();
+    if (key) {
+      installs.set(key, controller);
+      event.sender.once('destroyed', onDestroyed);
+    }
     try {
       const result = await host.installFromArchive(zipPath, { signal: controller.signal });
       return 'error' in result && result.error ? fail(result.error) : result;
     } finally {
-      if (key) installs.delete(key);
+      if (key) {
+        event.sender.off('destroyed', onDestroyed);
+        if (installs.get(key) === controller) installs.delete(key);
+      }
     }
   });
 
-  ipcMain.handle('plugins:install-cancel', (_event, requestId: unknown) => {
+  ipcMain.handle('plugins:install-cancel', (event, requestId: unknown) => {
     if (typeof requestId !== 'string' || !requestId) return fail('参数非法');
-    const controller = installs.get(requestId);
+    const controller = installs.get(`${event.sender.id}\u0000${requestId}`);
     if (!controller) return fail('没有正在进行的安装');
     controller.abort();
     return { ok: true };

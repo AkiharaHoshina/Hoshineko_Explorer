@@ -239,7 +239,7 @@ export function validateManifestStrict(raw: unknown): string[] {
   }
 
   const supportsRaw = m.contributes;
-  if (supportsRaw !== undefined && (typeof supportsRaw !== 'object' || Array.isArray(supportsRaw))) {
+  if (supportsRaw !== undefined && (!supportsRaw || typeof supportsRaw !== 'object' || Array.isArray(supportsRaw))) {
     return [...errors, 'manifest.contributes 必须是对象'];
   }
   const c = (supportsRaw ?? {}) as Record<string, unknown>;
@@ -351,9 +351,21 @@ export function validateManifestStrict(raw: unknown): string[] {
   });
 
   if (m.permissions !== undefined) {
-    if (!Array.isArray(m.permissions)) errors.push('manifest.permissions 必须是数组');
-    else if (m.permissions.some((p) => typeof p !== 'string')) {
-      errors.push('manifest.permissions 只能包含字符串');
+    if (!Array.isArray(m.permissions)) {
+      errors.push('manifest.permissions 必须是数组');
+    } else if (m.permissions.length > 64) {
+      // parser 会截断到 64 条；安装期必须拒绝，不能静默裁剪
+      errors.push('manifest.permissions 最多 64 项');
+    } else {
+      const seen = new Set<string>();
+      for (const [index, permission] of m.permissions.entries()) {
+        if (typeof permission !== 'string' || !permission.trim()) {
+          errors.push(`manifest.permissions[${index}] 必须是非空字符串`);
+          continue;
+        }
+        if (seen.has(permission)) errors.push(`manifest.permissions 重复：${permission}`);
+        seen.add(permission);
+      }
     }
   }
 
@@ -362,13 +374,31 @@ export function validateManifestStrict(raw: unknown): string[] {
       errors.push('manifest.engines 必须是对象');
     } else {
       const engines = m.engines as Record<string, unknown>;
-      if (engines.hoshineko !== undefined && typeof engines.hoshineko !== 'string') {
-        errors.push('manifest.engines.hoshineko 必须是字符串');
+      if (engines.hoshineko !== undefined && !asString(engines.hoshineko)) {
+        errors.push('manifest.engines.hoshineko 必须是非空字符串');
       }
     }
   }
 
   return errors;
+}
+
+/** 当前已纳入审计/实现的权限名；`config.read:` / `config.write:` 为命名空间写法 */
+const KNOWN_PERMISSION_PREFIXES = ['config.read:', 'config.write:'];
+/** 精确匹配的已知权限 */
+const KNOWN_PERMISSIONS = new Set(['fs.read', 'fs.watch', 'notifications', 'clipboard.read', 'clipboard.write', 'network']);
+
+/**
+ * 收集不在已知权限表里的声明（安装提示用；权限目前仍属审计约定）。
+ *
+ * @param manifest - 已校验的 manifest。
+ * @returns 未知权限名。
+ */
+export function unknownManifestPermissions(manifest: PluginManifest): string[] {
+  return manifest.permissions.filter((permission) => {
+    if (KNOWN_PERMISSIONS.has(permission)) return false;
+    return !KNOWN_PERMISSION_PREFIXES.some((prefix) => permission.startsWith(prefix) && permission.length > prefix.length);
+  });
 }
 
 /**

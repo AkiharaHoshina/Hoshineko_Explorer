@@ -7,8 +7,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PluginInfo, PluginCallResult, PluginConfigResult } from '../types/plugin';
 
+/**
+ * 进行中的 zip 安装（窗口级，跨设置页挂载/卸载共享）。
+ *
+ * 只放在组件 state 里的话，安装过程中切走设置页再回来就丢掉了 requestId，
+ * 「取消安装」按钮会消失而后台仍在安装。
+ */
+let activeZipInstall: string | null = null;
+const zipInstallListeners = new Set<(requestId: string | null) => void>();
+
+/** 更新窗口级安装状态并通知所有订阅者 */
+function setActiveZipInstall(requestId: string | null): void {
+  activeZipInstall = requestId;
+  for (const listener of zipInstallListeners) listener(requestId);
+}
+
 export interface UsePluginsResult {
   plugins: PluginInfo[];
+  /** 进行中的 zip 安装 requestId（null 表示没有） */
+  installingZip: string | null;
   loading: boolean;
   reload: () => Promise<void>;
   setEnabled: (id: string, enabled: boolean) => Promise<void>;
@@ -25,6 +42,14 @@ export interface UsePluginsResult {
 export function usePlugins(): UsePluginsResult {
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [installingZip, setInstallingZipState] = useState<string | null>(activeZipInstall);
+
+  // 订阅窗口级安装状态：设置页重新挂载后仍能显示「取消安装」
+  // （初始值由 useState 的惰性初始化取当前模块状态，effect 里只订阅后续变化）
+  useEffect(() => {
+    zipInstallListeners.add(setInstallingZipState);
+    return () => { zipInstallListeners.delete(setInstallingZipState); };
+  }, []);
 
   const reload = useCallback(async () => {
     try {
@@ -67,6 +92,7 @@ export function usePlugins(): UsePluginsResult {
   }, [reload]);
 
   const installZip = useCallback(async (zipPath: string, requestId?: string) => {
+    if (requestId) setActiveZipInstall(requestId);
     try {
       const res = await window.electron?.pluginsInstallZip?.(zipPath, requestId);
       await reload();
@@ -75,6 +101,8 @@ export function usePlugins(): UsePluginsResult {
       return { ok: true };
     } catch (error) {
       return { ok: false, error: (error as Error)?.message ?? String(error) };
+    } finally {
+      if (requestId && activeZipInstall === requestId) setActiveZipInstall(null);
     }
   }, [reload]);
 
@@ -129,5 +157,5 @@ export function usePlugins(): UsePluginsResult {
     }
   }, []);
 
-  return { plugins, loading, reload, setEnabled, install, installZip, cancelInstallZip, uninstall, call, getConfig, setConfig };
+  return { plugins, installingZip, loading, reload, setEnabled, install, installZip, cancelInstallZip, uninstall, call, getConfig, setConfig };
 }

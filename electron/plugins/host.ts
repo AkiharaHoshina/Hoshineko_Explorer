@@ -21,10 +21,10 @@ import { parsePluginManifest, type PluginManifest } from './manifest';
 import { checkCompatibility, type CompatibilityResult } from './compat';
 import { ArchiveError } from './archive';
 import {
+  copyPluginTree,
   finalizeStagedTree,
   loadStagedManifest,
   prepareArchiveToStage,
-  scanPluginTree,
 } from './install';
 
 /** 运行时状态 */
@@ -89,6 +89,16 @@ interface PluginRuntime {
 const STAGING_PREFIX = '.staging-';
 /** staging 残留的清理阈值（1 小时） */
 const STAGING_MAX_AGE_MS = 60 * 60 * 1000;
+/** zip 安装的 wall time 上限（与 archive.ts 的默认 timeoutMs 一致） */
+const INSTALL_TIMEOUT_MS = 120_000;
+/** 目录安装上限放宽（受慢速磁盘/大目录影响，但仍需有界） */
+const DIRECTORY_INSTALL_TIMEOUT_MS = 300_000;
+
+/** 组合调用方取消信号与安装总超时 */
+function installDeadline(signal: AbortSignal | undefined, timeoutMs = INSTALL_TIMEOUT_MS): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
 
 /** 协议/API 版本（v1） */
 export const PLUGIN_PROTOCOL_VERSION = 1;
@@ -279,24 +289,26 @@ export class PluginHost {
     if (stat.isSymbolicLink()) return { error: '插件目录不能是符号链接' };
     if (!stat.isDirectory()) return { error: '不是目录' };
 
+    const signal = installDeadline(options.signal, DIRECTORY_INSTALL_TIMEOUT_MS);
     let stage: string | null = null;
     try {
-      this.assertNotCancelled(options.signal);
-      // 先读 manifest 失败快速返回，再扫描整棵树（限额/链接/哈希）
-      const { manifest, warnings } = await loadStagedManifest(abs, (m) => this.checkManifest(m));
-      const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
-      if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
-      // 先在源目录做限额/链接检查（避免无谓复制），复制后再对 staging 重新扫描，
-      // 用真正落盘的内容计算哈希——避免「扫描后源文件被改动」的 TOCTOU
-      await scanPluginTree(abs);
-      this.assertNotCancelled(options.signal);
+      this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
+      // 预检只用于快速失败；复制完成后会以 staging 内的 manifest 为准重新校验
+      const targetPath = (id: string): string => path.join(this.opts.pluginsDir, safeDirName(id));
+      const prechecked = await loadStagedManifest(abs, (m) => this.checkManifest(m));
+      if (fs.existsSync(targetPath(prechecked.manifest.id))) return { error: '同 id 插件已安装' };
+
       stage = this.createStagingDir();
-      fs.cpSync(abs, stage, { recursive: true, dereference: false });
-      const files = await scanPluginTree(stage);
-      warnings.push(...(await finalizeStagedTree(stage, manifest, files)));
-      const info = this.promoteStage(stage, manifest, warnings);
-      stage = null;
-      return info;
+      const files = await copyPluginTree(abs, stage, { signal });
+      this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
+      // 权威 manifest 来自真正落盘的 staging，避免「源目录在安装期间被改写」
+      const { manifest, warnings } = await loadStagedManifest(stage, (m) => this.checkManifest(m));
+      if (fs.existsSync(targetPath(manifest.id))) return { error: '同 id 插件已安装' };
+      warnings.push(...(await finalizeStagedTree(stage, manifest, files, { signal })));
+      this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
+      const result = this.commitStage(stage, manifest, warnings);
+      if (result.committed) stage = null;
+      return result.error ? { error: result.error } : (result.info as PluginInfo);
     } catch (error) {
       return { error: installErrorMessage(error) };
     } finally {
@@ -321,20 +333,22 @@ export class PluginHost {
   ): Promise<PluginInfo | { error: string }> {
     const abs = path.resolve(zipPath);
     if (!abs.toLowerCase().endsWith('.zip')) return { error: '仅支持 .zip' };
+    const signal = installDeadline(options.signal);
     let stage: string | null = null;
     try {
       stage = this.createStagingDir();
       const { manifest, warnings } = await prepareArchiveToStage({
         zipPath: abs,
         stageDir: stage,
-        signal: options.signal,
+        signal,
         checkCompatibility: (m) => this.checkManifest(m),
       });
       const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
       if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
-      const info = this.promoteStage(stage, manifest, warnings);
-      stage = null;
-      return info;
+      this.assertNotCancelled(signal);
+      const result = this.commitStage(stage, manifest, warnings);
+      if (result.committed) stage = null;
+      return result.error ? { error: result.error } : (result.info as PluginInfo);
     } catch (error) {
       return { error: installErrorMessage(error) };
     } finally {
@@ -345,27 +359,33 @@ export class PluginHost {
   /**
    * 把 staging 原子提升为正式插件目录，并刷新插件列表。
    *
+   * 明确区分「提交」与「刷新」：只有 rename 成功才算 committed（调用方交出 staging
+   * 所有权）；rename 失败保留 staging 给调用方清理。提交后 `list()` 异常不再伪装成
+   * 「未安装」，而是提示重新打开设置页。
+   *
    * @param stage - 已通过全部校验的 staging 目录。
    * @param manifest - 已校验 manifest。
    * @param warnings - 安装提示（通过 toast 告知）。
-   * @returns 插件信息或错误。
+   * @returns 安装结果（`committed` 表示 staging 已变成正式目录）。
    */
-  private promoteStage(
+  private commitStage(
     stage: string,
     manifest: PluginManifest,
     warnings: string[],
-  ): PluginInfo | { error: string } {
+  ): { committed: boolean; info?: PluginInfo; error?: string } {
     const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
-    if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
+    if (fs.existsSync(target)) return { committed: false, error: '同 id 插件已安装' };
     try {
       fs.renameSync(stage, target);
     } catch (error) {
-      return { error: `安装失败：${(error as Error).message}` };
+      return { committed: false, error: `安装失败：${(error as Error).message}` };
     }
     const info = this.list().find((p) => p.manifest.id === manifest.id) ?? null;
-    if (!info) return { error: '安装后未能加载 manifest' };
+    if (!info) {
+      return { committed: true, error: '已复制到插件目录，但刷新插件列表失败；请重新打开设置页' };
+    }
     if (warnings.length > 0) this.opts.notify(warnings.join('；'));
-    return info;
+    return { committed: true, info };
   }
 
   /** 创建插件目录下的私有 staging（同一文件系统，便于原子 rename） */
@@ -404,9 +424,14 @@ export class PluginHost {
     }
   }
 
-  /** 取消检查（staging 复制等同步步骤之间的兜底） */
-  private assertNotCancelled(signal: AbortSignal | undefined): void {
-    if (signal?.aborted) throw new ArchiveError('安装已取消', 'aborted');
+  /** 取消/超时检查（异步步骤之间以及提交前的兜底） */
+  private assertNotCancelled(signal: AbortSignal | undefined, timeoutMs = INSTALL_TIMEOUT_MS): void {
+    if (!signal?.aborted) return;
+    const reason = signal.reason as { name?: string } | undefined;
+    if (reason?.name === 'TimeoutError') {
+      throw new ArchiveError(`安装超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`, 'aborted');
+    }
+    throw new ArchiveError('安装已取消', 'aborted');
   }
 
   /** 卸载插件（删安装目录；数据目录按约定保留） */

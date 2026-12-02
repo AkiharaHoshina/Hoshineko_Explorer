@@ -36,11 +36,13 @@ export interface ArchiveLimits {
   pathDepth: number;
   /** manifest.json 大小上限 */
   manifestBytes: number;
+  /** 解压后文件系统节点上限（文件 + 显式/隐式目录；防隐式目录放大） */
+  nodeBudget: number;
   /** 整次安装的 wall time 上限（毫秒；0 = 不限） */
   timeoutMs: number;
 }
 
-/** 默认限额（50 MiB / 200 MiB / 100 MiB / 10000 / 32 / 256 KiB / 120s） */
+/** 默认限额（50 MiB / 200 MiB / 100 MiB / 10000 / 32 / 256 KiB / 20000 节点 / 120s） */
 export const DEFAULT_ARCHIVE_LIMITS: ArchiveLimits = {
   archiveBytes: 50 * 1024 * 1024,
   totalBytes: 200 * 1024 * 1024,
@@ -48,6 +50,7 @@ export const DEFAULT_ARCHIVE_LIMITS: ArchiveLimits = {
   fileCount: 10_000,
   pathDepth: 32,
   manifestBytes: 256 * 1024,
+  nodeBudget: 20_000,
   timeoutMs: 120_000,
 };
 
@@ -108,6 +111,8 @@ export interface ArchiveInspection {
   totalBytes: number;
   /** 根目录下的 manifest 条目 */
   manifestEntry: ArchiveEntry;
+  /** 中央目录起始偏移（数据区必须在此之前） */
+  centralDirOffset: number;
   /** 面向用户的提示（例如 legacy 布局、缺失 integrity.json 由上层追加） */
   warnings: string[];
 }
@@ -228,6 +233,20 @@ export function normalizeArchivePath(
   return { path: body, directory };
 }
 
+/** 扫描 extra 字段里是否声明了 zip64（id = 0x0001） */
+function hasZip64Extra(buffer: Buffer, start: number, length: number): boolean {
+  let offset = start;
+  const end = start + length;
+  while (offset + 4 <= end) {
+    const id = buffer.readUInt16LE(offset);
+    const size = buffer.readUInt16LE(offset + 2);
+    if (offset + 4 + size > end) return false;
+    if (id === 0x0001) return true;
+    offset += 4 + size;
+  }
+  return false;
+}
+
 /** 从 `externalAttributes` 取 unix 模式（非 unix 生成时为 0） */
 function unixModeOf(externalAttributes: number): number {
   return (externalAttributes >>> 16) & 0xffff;
@@ -264,37 +283,63 @@ export async function inspectArchive(
   const tailStart = stat.size - tailLength;
   const tail = await readRange(zipPath, tailStart, tailLength);
 
-  // 从尾部向前找 EOCD（注释里可能含有同样的签名，取最后一个长度自洽的）
-  let eocd = -1;
+  // 从尾部向前找 EOCD。注释里也可能出现同样的签名，所以「commentLength 自洽」只是候选，
+  // 还要用中央目录的边界/签名做二次确认；失败时继续找更早的候选（合法包不能被伪签名遮蔽）。
+  const candidates: number[] = [];
   for (let i = tail.length - 22; i >= 0; i -= 1) {
     if (tail.readUInt32LE(i) !== 0x06054b50) continue;
-    const commentLength = tail.readUInt16LE(i + 20);
-    if (i + 22 + commentLength === tail.length) {
-      eocd = i;
-      break;
+    if (i + 22 + tail.readUInt16LE(i + 20) === tail.length) candidates.push(i);
+  }
+  if (candidates.length === 0) fail('不是有效的 zip（找不到目录结束记录）');
+
+  let eocd = -1;
+  let eocdOffset = -1;
+  let entriesTotal = 0;
+  let cdSize = 0;
+  let cdOffset = 0;
+  let sawZip64 = false;
+  let sawMultiDisk = false;
+  for (const index of candidates) {
+    const offset = tailStart + index;
+    const diskNumber = tail.readUInt16LE(index + 4);
+    const cdDisk = tail.readUInt16LE(index + 6);
+    const entriesOnDisk = tail.readUInt16LE(index + 8);
+    const total = tail.readUInt16LE(index + 10);
+    const size = tail.readUInt32LE(index + 12);
+    const start = tail.readUInt32LE(index + 16);
+    if (diskNumber !== 0 || cdDisk !== 0 || entriesOnDisk !== total) {
+      sawMultiDisk = true;
+      continue;
     }
+    if (total === 0xffff || size === 0xffffffff || start === 0xffffffff) {
+      sawZip64 = true;
+      continue;
+    }
+    if (start + size > offset) continue;
+    // 空归档的中央目录必须紧贴 EOCD；注释里的伪候选往往两个值都是 0
+    if (total === 0 && start !== offset) continue;
+    if (total > 0) {
+      if (size < 4) continue;
+      const signature = await readRange(zipPath, start, 4);
+      if (signature.readUInt32LE(0) !== 0x02014b50) continue;
+    }
+    eocd = index;
+    eocdOffset = offset;
+    entriesTotal = total;
+    cdSize = size;
+    cdOffset = start;
+    break;
   }
-  if (eocd < 0) fail('不是有效的 zip（找不到目录结束记录）');
-
-  const diskNumber = tail.readUInt16LE(eocd + 4);
-  const cdDisk = tail.readUInt16LE(eocd + 6);
-  const entriesOnDisk = tail.readUInt16LE(eocd + 8);
-  const entriesTotal = tail.readUInt16LE(eocd + 10);
-  const cdSize = tail.readUInt32LE(eocd + 12);
-  const cdOffset = tail.readUInt32LE(eocd + 16);
-
-  if (diskNumber !== 0 || cdDisk !== 0 || entriesOnDisk !== entriesTotal) {
-    fail('不支持分卷 zip', 'unsupported');
-  }
-  if (entriesTotal === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
-    fail('暂不支持 zip64 归档', 'unsupported');
+  if (eocd < 0) {
+    if (sawZip64) fail('暂不支持 zip64 归档', 'unsupported');
+    if (sawMultiDisk) fail('不支持分卷 zip', 'unsupported');
+    fail('不是有效的 zip（目录结束记录损坏）');
   }
   if (entriesTotal === 0) fail('zip 里没有任何文件');
   if (entriesTotal > cfg.fileCount) {
     fail(`zip 条目数超过 ${cfg.fileCount} 个上限`, 'limit');
   }
   if (cdSize > MAX_CENTRAL_DIR_BYTES) fail('zip 中央目录过大', 'limit');
-  const eocdOffset = tailStart + eocd;
   if (cdOffset + cdSize > eocdOffset) fail('zip 中央目录越界');
 
   const cd = await readRange(zipPath, cdOffset, cdSize);
@@ -334,6 +379,9 @@ export async function inspectArchive(
       fail('暂不支持 zip64 归档', 'unsupported');
     }
     if (diskStart !== 0) fail('不支持分卷 zip', 'unsupported');
+    if (hasZip64Extra(cd, nameStart + nameLength, extraLength)) {
+      fail('暂不支持 zip64 归档', 'unsupported');
+    }
 
     let rawName: string;
     try {
@@ -342,6 +390,7 @@ export async function inspectArchive(
       fail('zip 条目名不是合法 UTF-8', 'unsafe-path');
     }
     const { path: entryPath, directory } = normalizeArchivePath(rawName, cfg);
+    if (localOffset + 30 > cdOffset) fail(`zip 条目偏移越界：${rawName}`);
 
     const unixMode = unixModeOf(externalAttributes);
     const fileType = unixMode & 0o170000;
@@ -359,6 +408,13 @@ export async function inspectArchive(
     if (directory && (size !== 0 || compressedSize !== 0)) {
       fail(`zip 目录条目带有数据：${rawName}`, 'unsafe-path');
     }
+    // 没有压缩数据却声明有内容（或 CRC 非 0）的结构不一致，写盘前就拒绝
+    if (!directory && compressedSize === 0 && size !== 0) {
+      fail(`zip 条目缺少压缩数据：${rawName}`, 'integrity');
+    }
+    if (!directory && compressedSize === 0 && size === 0 && crc !== 0) {
+      fail(`zip 空条目的 CRC 应为 0：${rawName}`, 'integrity');
+    }
     if (!directory && size > cfg.fileBytes) {
       fail(`zip 内单个文件超过 ${Math.round(cfg.fileBytes / 1024 / 1024)} MiB 上限：${rawName}`, 'limit');
     }
@@ -371,7 +427,6 @@ export async function inspectArchive(
       fail(`zip 包含重复条目（规范化后同名）：${rawName}`, 'unsafe-path');
     }
     seen.set(entryPath, directory);
-    if (localOffset + 30 > fileSize) fail(`zip 条目偏移越界：${rawName}`);
 
     entries.push({
       rawName,
@@ -390,14 +445,32 @@ export async function inspectArchive(
   }
   if (offset !== cd.length) fail('zip 中央目录长度与条目数不一致');
 
-  // 文件与目录不能互相占位：`a`（文件）与 `a/b` 同时存在会写到文件下面
-  const sortedPaths = [...seen.keys()].sort();
-  for (let i = 1; i < sortedPaths.length; i += 1) {
-    const previous = sortedPaths[i - 1];
-    const current = sortedPaths[i];
-    if (current.startsWith(`${previous}/`) && seen.get(previous) === false) {
-      fail(`zip 条目冲突（文件与目录同名）：${previous}`, 'unsafe-path');
+  // 文件与目录不能互相占位：`a`（文件）与 `a/b` 同时存在会写到文件下面。
+  // 逐级检查祖先（相邻排序会被 `a-` 这类名字隔开，不能只用相邻比较）。
+  for (const [p] of seen) {
+    let slash = p.lastIndexOf('/');
+    while (slash > 0) {
+      const parent = p.slice(0, slash);
+      if (seen.get(parent) === false) {
+        fail(`zip 条目冲突（文件与目录同名）：${parent}`, 'unsafe-path');
+      }
+      slash = parent.lastIndexOf('/');
     }
+  }
+
+  // 隐式目录也占文件系统节点：限制文件 + 显式/隐式目录的总数
+  const directories = new Set<string>();
+  for (const [p, isDirectory] of seen) {
+    if (isDirectory) directories.add(p);
+    let slash = p.lastIndexOf('/');
+    while (slash > 0) {
+      const parent = p.slice(0, slash);
+      directories.add(parent);
+      slash = parent.lastIndexOf('/');
+    }
+  }
+  if (seen.size + directories.size > cfg.nodeBudget) {
+    fail(`解压后文件系统节点超过 ${cfg.nodeBudget} 个上限`, 'limit');
   }
 
   // legacy 布局：manifest 不在根、但唯一顶层目录里有
@@ -444,6 +517,7 @@ export async function inspectArchive(
     entries: remaining,
     totalBytes,
     manifestEntry,
+    centralDirOffset: cdOffset,
     warnings,
   };
 }
@@ -464,6 +538,19 @@ async function resolveDataOffset(zipPath: string, entry: ArchiveEntry): Promise<
   const extraLength = header.readUInt16LE(28);
   if (localFlags !== entry.flags || localMethod !== entry.method) {
     fail(`zip 本地文件头与中央目录不一致：${entry.rawName}`);
+  }
+  // 本地头在数据描述符标志未置位时，CRC/大小必须与中央目录一致
+  if (!(entry.flags & 0x0008)) {
+    const localCrc = header.readUInt32LE(14);
+    const localCompressedSize = header.readUInt32LE(18);
+    const localSize = header.readUInt32LE(22);
+    if (localCrc !== entry.crc32 || localCompressedSize !== entry.compressedSize || localSize !== entry.size) {
+      fail(`zip 本地文件头的 CRC/大小与中央目录不一致：${entry.rawName}`);
+    }
+  }
+  if (extraLength > 0) {
+    const extra = await readRange(zipPath, entry.localOffset + 30 + nameLength, extraLength);
+    if (hasZip64Extra(extra, 0, extraLength)) fail('暂不支持 zip64 归档', 'unsupported');
   }
   const nameBytes = await readRange(zipPath, entry.localOffset + 30, nameLength);
   let localName: string;
@@ -555,6 +642,7 @@ export async function extractArchive(
   const signal = withTimeout(options.signal, cfg.timeoutMs);
   const fileSize = (await fsp.stat(zipPath)).size;
   const files: ExtractedFile[] = [];
+  const ranges: Array<[number, number]> = [];
   let totalBytes = 0;
 
   try {
@@ -571,17 +659,20 @@ export async function extractArchive(
       await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o755 });
       const dataOffset = await resolveDataOffset(zipPath, entry);
       entry.dataOffset = dataOffset;
-      if (dataOffset + entry.compressedSize > fileSize) {
-        fail(`zip 条目数据越界：${entry.rawName}`);
+      const dataEnd = dataOffset + entry.compressedSize;
+      if (dataEnd > fileSize) fail(`zip 条目数据越界：${entry.rawName}`);
+      if (dataEnd > inspection.centralDirOffset) {
+        fail(`zip 条目数据越过中央目录：${entry.rawName}`);
       }
+      ranges.push([dataOffset, dataEnd]);
       options.onProgress?.(entry.path);
-      totalBytes += entry.size;
-      if (totalBytes > cfg.totalBytes) {
-        fail(`解压后总量超过 ${Math.round(cfg.totalBytes / 1024 / 1024)} MiB 上限`, 'limit');
-      }
 
       if (entry.compressedSize === 0) {
-        // 空文件不建 read stream：`createReadStream` 的 end 是包含端点，会多读 1 字节
+        // 只有「真正的空 store 条目」可以走快捷路径；声明 size>0 / CRC 非 0 /
+        // deflate 但无压缩数据的条目都必须走解码校验，否则等于信任 header
+        if (entry.method !== 0 || entry.size !== 0 || entry.crc32 !== 0) {
+          fail(`zip 条目缺少压缩数据：${entry.rawName}`, 'integrity');
+        }
         await fsp.writeFile(target, Buffer.alloc(0), { flag: 'wx', mode: 0o600 });
         await fsp.chmod(target, entry.mode);
         files.push({ path: entry.path, size: 0, sha256: EMPTY_SHA256, mode: entry.mode });
@@ -608,8 +699,17 @@ export async function extractArchive(
       if (measured.crc !== entry.crc32) {
         fail(`zip 条目 CRC 校验失败：${entry.rawName}`, 'integrity');
       }
+      totalBytes += measured.bytes;
+      if (totalBytes > cfg.totalBytes) {
+        fail(`解压后总量超过 ${Math.round(cfg.totalBytes / 1024 / 1024)} MiB 上限`, 'limit');
+      }
       await fsp.chmod(target, entry.mode);
       files.push({ path: entry.path, size: entry.size, sha256: measured.sha256, mode: entry.mode });
+    }
+    // 压缩数据区域不能与其他条目重叠（畸形归档可能让内容互相借用）
+    ranges.sort((a, b) => a[0] - b[0]);
+    for (let i = 1; i < ranges.length; i += 1) {
+      if (ranges[i][0] < ranges[i - 1][1]) fail('zip 条目数据区域重叠', 'integrity');
     }
   } finally {
     // 取消/失败时保持 destDir 由调用方清理；这里只确保已打开的写流已关闭（pipeline 负责）

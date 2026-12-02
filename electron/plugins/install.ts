@@ -11,9 +11,11 @@
  * 设计文档：`docs/插件工具链设计.md` §7.3 / §7.4。
  */
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import {
   ArchiveError,
   DEFAULT_ARCHIVE_LIMITS,
@@ -28,6 +30,7 @@ import {
 import {
   parsePluginManifest,
   unknownManifestIcons,
+  unknownManifestPermissions,
   validateManifestStrict,
   type PluginManifest,
 } from './manifest';
@@ -61,8 +64,13 @@ interface IntegrityRecord {
   sha256: string;
 }
 
-/** integrity.json 体积上限 */
-const INTEGRITY_MAX_BYTES = 1024 * 1024;
+/**
+ * integrity.json 体积上限。
+ *
+ * 10,000 条记录（路径 + 大小 + 权限 + 64 位十六进制哈希）约 1.2 MiB，
+ * 1 MiB 会拒绝 CLI 自己产出的极限包；留 4 MiB 余量。
+ */
+const INTEGRITY_MAX_BYTES = 4 * 1024 * 1024;
 
 /** 抛出面向用户的安装错误 */
 function fail(message: string, code: 'format' | 'limit' | 'unsafe-path' | 'integrity' | 'io' | 'aborted' = 'format'): never {
@@ -171,6 +179,102 @@ export async function scanPluginTree(
 }
 
 /**
+ * 受控复制目录到 staging（目录安装路径）。
+ *
+ * 与 `scanPluginTree` 的区别：这里在**真正读写数据的过程中**统计字节并响应取消，
+ * 而不是先扫描再 `cpSync`——否则「扫描后文件变大」可以绕过限额、复制期间也无法取消。
+ * 复制完成后直接返回每个文件的哈希，不需要再扫一遍。
+ *
+ * @param sourceDir - 源目录。
+ * @param destDir - 目标 staging（必须已存在且为空）。
+ * @param options - 限额与取消信号。
+ * @returns 已复制文件的统计（哈希在复制时计算）。
+ */
+export async function copyPluginTree(
+  sourceDir: string,
+  destDir: string,
+  options: { limits?: Partial<ArchiveLimits>; signal?: AbortSignal } = {},
+): Promise<TreeFile[]> {
+  const cfg: ArchiveLimits = { ...DEFAULT_ARCHIVE_LIMITS, ...options.limits };
+  const signal = options.signal;
+  const files: TreeFile[] = [];
+  const directories = new Set<string>();
+  let totalBytes = 0;
+  let entries = 0;
+
+  const check = (): void => {
+    if (signal?.aborted) throw new ArchiveError('安装已取消', 'aborted');
+  };
+
+  const walk = async (relDir: string): Promise<void> => {
+    check();
+    const sourceDirPath = path.join(sourceDir, ...relDir.split('/').filter(Boolean));
+    const items = await fsp.readdir(sourceDirPath, { withFileTypes: true });
+    for (const item of items) {
+      check();
+      entries += 1;
+      if (entries > cfg.fileCount) fail(`插件目录条目数超过 ${cfg.fileCount} 个上限`, 'limit');
+      const rel = relDir ? `${relDir}/${item.name}` : item.name;
+      const sourcePath = path.join(sourceDirPath, item.name);
+      let stat;
+      try {
+        stat = await fsp.lstat(sourcePath);
+      } catch {
+        fail(`无法访问插件文件：${rel}`, 'io');
+      }
+      if (stat.isSymbolicLink()) fail(`插件目录包含符号链接：${rel}`, 'unsafe-path');
+      if (stat.isDirectory()) {
+        if (rel.split('/').length > cfg.pathDepth) fail(`插件目录层级超过 ${cfg.pathDepth} 层：${rel}`, 'limit');
+        directories.add(rel);
+        await fsp.mkdir(path.join(destDir, ...rel.split('/')), { recursive: true, mode: 0o755 });
+        await walk(rel);
+        continue;
+      }
+      if (!stat.isFile()) fail(`插件目录包含特殊文件：${rel}`, 'unsafe-path');
+      if (stat.size > cfg.fileBytes) {
+        fail(`插件内单个文件超过 ${Math.round(cfg.fileBytes / 1024 / 1024)} MiB 上限：${rel}`, 'limit');
+      }
+      const target = path.join(destDir, ...rel.split('/'));
+      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o755 });
+      const hash = createHash('sha256');
+      let written = 0;
+      const meter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          written += chunk.length;
+          if (written > cfg.fileBytes) {
+            callback(new ArchiveError(`复制时单个文件超过上限：${rel}`, 'limit'));
+            return;
+          }
+          totalBytes += chunk.length;
+          if (totalBytes > cfg.totalBytes) {
+            callback(new ArchiveError(`插件目录总量超过 ${Math.round(cfg.totalBytes / 1024 / 1024)} MiB 上限`, 'limit'));
+            return;
+          }
+          hash.update(chunk);
+          callback(null, chunk);
+        },
+      });
+      try {
+        await pipeline(createReadStream(sourcePath), meter, createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal });
+      } catch (error) {
+        if (error instanceof ArchiveError) throw error;
+        if (signal?.aborted) throw new ArchiveError('安装已取消', 'aborted');
+        fail(`复制失败：${rel}（${(error as Error).message}）`, 'io');
+      }
+      // 复制期间文件被改写（变长/变短）时拒绝，避免「扫描大小」与「实际内容」脱节
+      if (written !== stat.size) fail(`复制期间文件大小发生变化：${rel}`, 'io');
+      files.push({ path: rel, size: written, sha256: hash.digest('hex'), mode: 0o644 });
+    }
+  };
+
+  await walk('');
+  if (files.length + directories.size > cfg.nodeBudget) {
+    fail(`插件目录文件系统节点超过 ${cfg.nodeBudget} 个上限`, 'limit');
+  }
+  return files;
+}
+
+/**
  * 校验 manifest 文本并做兼容性门控（两条安装路径共用）。
  *
  * @param text - manifest.json 内容。
@@ -194,6 +298,10 @@ export function validateManifestText(
   const unknown = unknownManifestIcons(manifest);
   if (unknown.length > 0) {
     warnings.push(`图标不在当前宿主图标子集内（会显示为文字）：${unknown.join('、')}`);
+  }
+  const unknownPermissions = unknownManifestPermissions(manifest);
+  if (unknownPermissions.length > 0) {
+    warnings.push(`权限未在宿主已知表内（仅审计记录）：${unknownPermissions.join('、')}`);
   }
   return { manifest, warnings };
 }
@@ -274,6 +382,9 @@ async function readIntegrity(stageDir: string): Promise<IntegrityRecord[] | null
     if (typeof record.path !== 'string' || !record.path) {
       fail(`integrity.json files[${index}].path 非法`, 'integrity');
     }
+    if (record.path.endsWith('/')) {
+      fail(`integrity.json 只能记录文件：${record.path}`, 'integrity');
+    }
     let normalized: string;
     try {
       normalized = normalizeArchivePath(record.path).path;
@@ -316,7 +427,11 @@ export async function finalizeStagedTree(
   stageDir: string,
   manifest: PluginManifest,
   files: TreeFile[],
+  options: { signal?: AbortSignal } = {},
 ): Promise<string[]> {
+  const checkAbort = (): void => {
+    if (options.signal?.aborted) throw new ArchiveError('安装已取消', 'aborted');
+  };
   const warnings: string[] = [];
   const entryErrors = validateEntryFiles(manifest, files);
   if (entryErrors.length > 0) fail(entryErrors.join('；'));
@@ -324,6 +439,7 @@ export async function finalizeStagedTree(
   // 权限归一：普通文件 0644；只给声明过的 native 后端入口执行位
   const nativeEntry = manifest.backend?.kind === 'native' ? manifest.backend.entry : null;
   for (const file of files) {
+    checkAbort();
     file.mode = file.path === nativeEntry ? 0o755 : 0o644;
     await fsp.chmod(path.join(stageDir, ...file.path.split('/')), file.mode);
   }
@@ -347,6 +463,7 @@ export async function finalizeStagedTree(
     fail(`插件包含 integrity.json 未列出的文件：${unlisted.map((f) => f.path).join('、')}`, 'integrity');
   }
   for (const record of records) {
+    checkAbort();
     const file = byPath.get(record.path);
     if (!file) continue; // 上面已处理
     if (record.size !== file.size) {
@@ -398,7 +515,13 @@ export async function prepareArchiveToStage(options: {
     signal: options.signal,
   });
   const files: TreeFile[] = extracted.files.map((file: ExtractedFile) => ({ ...file }));
-  const warnings = [...inspection.warnings, ...manifestWarnings];
-  warnings.push(...(await finalizeStagedTree(options.stageDir, manifest, files)));
-  return { manifest, warnings };
+  // 解压后从 staging 重新读取 manifest 作为权威（归档在读取期间被替换时以实际落盘为准）
+  const staged = await loadStagedManifest(options.stageDir, options.checkCompatibility);
+  const warnings = [...new Set([
+    ...inspection.warnings,
+    ...manifestWarnings,
+    ...staged.warnings,
+    ...(await finalizeStagedTree(options.stageDir, staged.manifest, files, { signal: options.signal })),
+  ])];
+  return { manifest: staged.manifest, warnings };
 }
