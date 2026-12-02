@@ -1,9 +1,9 @@
 # contracts/
 
 插件与宿主之间的**公开契约草案**（P0-A）。当前状态：schema / 方法表 / fixtures 已落地，
-代码生成、宿主门控与类型接线尚未实施。**本文不是稳定承诺**；与现有实现的差异逐条列在
+宿主门控与类型接线已完成（e2e 132）。**本文不是稳定承诺**；与现有实现的差异逐条列在
 §差异，两边不一致时按该表决策，不得单方面以任一方为准。实现细节见
-`electron/plugins/*` 与 `docs/插件体系可行性报告.md`。
+`electron/plugins/*`、`packages/plugin-sdk-node` 与 `docs/插件体系可行性报告.md`。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -28,9 +28,9 @@
 - 涉及时间的字段（`at`）只作示意，测试断言不得依赖具体值。
 - `ui-initialize-error.json` 表示错误 token 必须得到的响应；
   `ui-initialize.json` 的 token 只是示意串。
-- 边界样本（半包、粘包、超长、非法 JSON、错误 token、双向并发）目前在样例的
-  `scripts/fake-host.mjs` 里以代码形式覆盖，尚未抽成 fixtures；补齐时建议分两层：
-  「已解帧 JSON」+「原始帧字节（.bin，含长度头）」。
+- 边界样本（半包、粘包、超长、非法 JSON、错误 token、双向并发）由
+  `packages/plugin-sdk-node` 的 `testing`（假宿主）与单元测试以代码形式覆盖；
+  跨语言验收（P0-D）再统一抽成「已解帧 JSON + 原始帧字节（.bin，含长度头）」两层。
 
 ## 差异（契约 vs 现有实现）
 
@@ -56,6 +56,7 @@
 | `host/config.set` 返回值 | boolean `true` | 返回 `true` | 已对齐（本轮修契约） |
 | `host/notification.show` 返回值 | boolean `true` | 返回 `true` | 已对齐（本轮修契约） |
 | `plugin/ping` 结果 | 建议 `"pong"` | 只要求有响应，不校验值 | 实现不校验；SDK 建议回 pong |
+| `event/configChanged` | 通知，`{ key, value }` 或 `{ config }` | 两种形态都发（单键 + 激活后快照） | P0-B 补入契约（此前漏记） |
 
 ## 已知实现缺陷（与契约无关，待单独修）
 
@@ -87,6 +88,5 @@
 ## 后续（按设计稿）
 
 1. 生成器：从本目录产出 TS/Python DTO 与方法包装（生成物有 diff 即 CI 失败）。
-2. 宿主门控：安装/启用时校验 `apiVersion` / `engines.hoshineko`，错误可诊断。
-3. fixtures 接入 e2e 与 Python 参考实现（P0-D）。
-4. 图标/token/组件稳定清单（`ui-contract.json`），与 `scripts/subset-icons.py` 同源。
+2. fixtures 接入 e2e 与 Python 参考实现（P0-D）。
+3. 图标/token/组件稳定清单（`ui-contract.json`），与 `scripts/subset-icons.py` 同源。

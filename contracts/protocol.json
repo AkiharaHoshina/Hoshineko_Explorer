@@ -106,6 +106,20 @@
         "eventType": { "type": "string", "description": "fs.watch 的 eventType（rename/change）" }
       }
     },
+    "configChangedEvent": {
+      "description": "配置变更：单键变化 `{ key, value }`（host/config.set 触发），或整份快照 `{ config }`（激活后宿主广播）。至少含其中一组。",
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "key": { "type": "string" },
+        "value": { "$ref": "#/$defs/jsonValue" },
+        "config": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/jsonValue" },
+          "description": "插件设置项 id → 生效值（缺省值来自 manifest）"
+        }
+      }
+    },
     "uiInitializeParams": {
       "type": "object",
       "required": ["token", "pluginId"],

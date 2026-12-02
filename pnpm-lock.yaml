@@ -306,6 +306,8 @@ importers:
 
   packages/plugin-api: {}
 
+  packages/plugin-sdk-node: {}
+
   packages/ui:
     devDependencies:
       '@lit/react':

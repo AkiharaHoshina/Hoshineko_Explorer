@@ -45,6 +45,16 @@
       },
       "since": "1.5.0",
       "status": "implemented"
+    },
+    {
+      "name": "event/configChanged",
+      "kind": "notification",
+      "params": {
+        "$ref": "protocol.json#/$defs/configChangedEvent"
+      },
+      "since": "1.0.0",
+      "status": "implemented",
+      "description": "单键变化（host/config.set 触发）为 { key, value }；激活后宿主还会广播一次 { config } 快照（v1 起既有行为，P0-B 补入契约）。"
     }
   ],
   "pluginToHost": [

@@ -1,5 +1,17 @@
 # 更新日志
 
+## v5.2.1002 — 插件 P0-B：后端 SDK 与假宿主
+
+- 版本号升至 `5.2.1002`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1002.AppImage` / `HoshinekoFM-5.2.1002-size.AppImage`。
+
+- **`@hoshineko/plugin-sdk-node`**（`packages/plugin-sdk-node`，私有工作区包）：`createServer({ methods, uiMethods, onActivate, onFileChanged, onConfigChanged })
+  封装 UDS 连接、4 字节大端帧、token 握手、`plugin/ping` 心跳应答、`plugin/shutdown`、`host/*` 调用与 UI 直连监听；错误用 `RpcError(code,message,data)` 保留 code/data（修复宿主侧同类缺陷的对照实现）。
+- **假宿主 `@hoshineko/plugin-sdk-node/testing`**：`createTestHost()` 不启 Electron 即可驱动后端（握手/激活/RPC/配置/通知/`fs.watch` → `event/fileChanged`/UI 直连/停机），样例与单元测试共用。
+- **契约补齐**：`contracts/methods.json` / `protocol.json` 新增宿主实际会发的 `event/configChanged`（单键 `{key,value}` 与激活后快照 `{config}`）。
+- **测试**：`node --test` 30 例（帧边界、双向 RPC、错误码/字符串 id/断线、SDK 端到端、契约漂移检查）。
+- 样例 `plugin-helloworld` 后端从手写协议改为 SDK，fake-host 改为 `createTestHost`；真实宿主 smoke（启用/侧边栏/中继 RPC/直连/fileChanged）通过。
+
 ## v5.2.1001 — 插件 P0-A：公开契约 / 类型接线 / 版本门控
 
 - 版本号升至 `5.2.1001`；AppImage 产物名变为
