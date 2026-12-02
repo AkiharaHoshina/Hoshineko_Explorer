@@ -253,6 +253,7 @@ const ruUA = {
   'settings.plugins_status_stopped': 'Остановлен',
   'settings.plugins_status_crashed': 'Сбой',
   'settings.plugins_status_ui_only': 'Только интерфейс',
+  'settings.plugins_status_incompatible': 'Несовместимо',
   'settings.plugins_dir': 'Каталог плагинов',
   'settings.plugins_dir_sub': 'Плагины находятся в каталоге данных XDG',
 

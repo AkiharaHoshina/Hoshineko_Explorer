@@ -76,6 +76,14 @@
 | `apiVersion` | `1.0.0` | 插件 API；插件用 semver range 声明所需范围 |
 | manifest `version` | 插件自身 | 作者发行版本 |
 
+宿主门控（`electron/plugins/compat.ts`，e2e 132）：
+
+- 安装：`apiVersion` / `engines.hoshineko` 不满足 → 直接拒绝（错误含「不兼容」与所需范围）。
+- 启用/启动：不满足 → `status: 'incompatible'` + `error`，不 spawn 后端。
+- `engines.hoshineko` 缺失：放行，仅记录警告（旧 manifest 兼容策略）。
+- 范围解析失败：按不兼容处理（宁可拒绝也不放行未知格式）。
+- 预发布/构建后缀不参与比较；宿主 4 段版本按数字逐段比较。
+
 ## 后续（按设计稿）
 
 1. 生成器：从本目录产出 TS/Python DTO 与方法包装（生成物有 diff 即 CI 失败）。

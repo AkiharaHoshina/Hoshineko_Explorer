@@ -211,6 +211,7 @@ const zhCT = {
   'settings.plugins_status_stopped': '已停止',
   'settings.plugins_status_crashed': '已當機',
   'settings.plugins_status_ui_only': '僅介面',
+  'settings.plugins_status_incompatible': '不兼容',
   'settings.plugins_dir': '外掛目錄',
   'settings.plugins_dir_sub': '外掛安裝在 XDG 資料目錄下，重新整理可重新掃描',
 

@@ -26,6 +26,7 @@ const STATUS_KEY: Record<string, string> = {
   stopped: 'settings.plugins_status_stopped',
   crashed: 'settings.plugins_status_crashed',
   'ui-only': 'settings.plugins_status_ui_only',
+  incompatible: 'settings.plugins_status_incompatible',
 };
 
 export const PluginsSettings: React.FC<PluginsSettingsProps> = ({ onNavigate }) => {

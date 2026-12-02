@@ -1,5 +1,15 @@
 # 更新日志
 
+## v5.2.1001 — 插件 P0-A：公开契约 / 类型接线 / 版本门控
+
+- 版本号升至 `5.2.1001`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1001.AppImage` / `HoshinekoFM-5.2.1001-size.AppImage`。
+
+- **公开契约**：新增 `contracts/`（manifest schema、wire 协议与方法表、fixtures；标 DRAFT，已知实现差异逐条记录）。
+- **类型接线**：新增 `packages/plugin-api`（`manifest`/`protocol`/`ui` 公开类型）；`PluginView` 改用公开 `PluginUiApi`，在 IPC 边界把 `unknown` 窄化为 `Json`。
+- **版本门控**：新增 `electron/plugins/compat.ts`（无依赖轻量 semver）校验 `apiVersion` 与 `engines.hoshineko`；安装不兼容直接拒绝，启用/启动置 `status: 'incompatible'` 且不 spawn，`engines` 缺失放行（仅警告）；设置页新增「不兼容」状态（12 个语言文件）。
+- e2e 新增 132（apiVersion/engines 不兼容、安装拒绝、缺失 engines 放行）。
+
 ## v5.2.1000 — 插件体系 v1.5
 
 - 版本号升至 `5.2.1000`；AppImage 产物名变为

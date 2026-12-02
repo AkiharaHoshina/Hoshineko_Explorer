@@ -250,6 +250,7 @@ const ukUA = {
   'settings.plugins_status_stopped': 'Зупинено',
   'settings.plugins_status_crashed': 'Збій',
   'settings.plugins_status_ui_only': 'Лише інтерфейс',
+  'settings.plugins_status_incompatible': 'Несумісно',
   'settings.plugins_dir': 'Каталог плагінів',
   'settings.plugins_dir_sub': 'Плагіни розміщуються в каталозі даних XDG',
 

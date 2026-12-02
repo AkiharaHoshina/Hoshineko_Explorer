@@ -379,6 +379,7 @@ function registerIpc() {
       }
     },
     locale: () => 'zh-CN',
+    hostVersion: () => app.getVersion(),
     onMessage: (pluginId, payload) => {
       for (const win of getWindows()) {
         if (!win.isDestroyed()) win.webContents.send('plugin:ui-message', pluginId, payload);

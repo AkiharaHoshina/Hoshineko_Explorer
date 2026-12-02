@@ -48,7 +48,7 @@ export interface PluginManifest {
   permissions: string[];
 }
 
-export type PluginRuntimeStatus = 'stopped' | 'starting' | 'running' | 'crashed' | 'ui-only';
+export type PluginRuntimeStatus = 'stopped' | 'starting' | 'running' | 'crashed' | 'ui-only' | 'incompatible';
 
 export interface PluginInfo {
   manifest: PluginManifest;

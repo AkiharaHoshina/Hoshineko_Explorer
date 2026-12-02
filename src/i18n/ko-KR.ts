@@ -212,6 +212,7 @@ const koKR = {
   'settings.plugins_status_stopped': '중지됨',
   'settings.plugins_status_crashed': '충돌함',
   'settings.plugins_status_ui_only': 'UI 전용',
+  'settings.plugins_status_incompatible': '호환되지 않음',
   'settings.plugins_dir': '플러그인 디렉터리',
   'settings.plugins_dir_sub': '플러그인은 XDG 데이터 디렉터리에 설치됩니다',
 

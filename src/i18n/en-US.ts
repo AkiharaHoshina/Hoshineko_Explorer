@@ -222,6 +222,7 @@ const enUS = {
   'settings.plugins_status_stopped': 'Stopped',
   'settings.plugins_status_crashed': 'Crashed',
   'settings.plugins_status_ui_only': 'UI only',
+  'settings.plugins_status_incompatible': 'Incompatible',
   'settings.plugins_dir': 'Plugin directory',
   'settings.plugins_dir_sub': 'Plugins live under the XDG data directory; refresh to rescan',
 

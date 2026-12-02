@@ -211,6 +211,7 @@ const jaJP = {
   'settings.plugins_status_stopped': '停止',
   'settings.plugins_status_crashed': 'クラッシュ',
   'settings.plugins_status_ui_only': 'UI のみ',
+  'settings.plugins_status_incompatible': '非対応',
   'settings.plugins_dir': 'プラグインディレクトリ',
   'settings.plugins_dir_sub': 'プラグインは XDG データディレクトリに配置されます',
 

@@ -211,6 +211,7 @@ const zhAC = {
   'settings.plugins_status_stopped': '已停止',
   'settings.plugins_status_crashed': '已崩溃',
   'settings.plugins_status_ui_only': '仅界面',
+  'settings.plugins_status_incompatible': '不兼容',
   'settings.plugins_dir': '插件目录',
   'settings.plugins_dir_sub': '插件安装在 XDG 数据目录下，刷新可重新扫描',
 

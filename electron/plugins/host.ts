@@ -18,9 +18,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { RpcPeer } from './rpc';
 import { parsePluginManifest, type PluginManifest } from './manifest';
+import { checkCompatibility, type CompatibilityResult } from './compat';
 
 /** 运行时状态 */
-export type PluginRuntimeStatus = 'stopped' | 'starting' | 'running' | 'crashed' | 'ui-only';
+export type PluginRuntimeStatus = 'stopped' | 'starting' | 'running' | 'crashed' | 'ui-only' | 'incompatible';
 
 /** 对渲染层的插件信息 */
 export interface PluginInfo {
@@ -49,6 +50,8 @@ export interface PluginHostOptions {
   stateFile: string;
   /** 语言（握手；取 settings.locale 的生效值） */
   locale: () => string;
+  /** 宿主应用版本（`engines.hoshineko` 门控用；main.ts 传 `app.getVersion()`） */
+  hostVersion: () => string;
   /** 插件后端主动推给 UI 的消息（plugin/ui.message） */
   onMessage?: (pluginId: string, payload: unknown) => void;
 }
@@ -136,14 +139,25 @@ export class PluginHost {
       if (existing) {
         existing.info.manifest = manifest;
         existing.dir = dir;
+        // 门控：清单变化后即时反映兼容性（不主动杀已运行进程；停用/启用会重新走 startPlugin）
+        const compat = this.checkManifest(manifest);
+        if (!compat.ok) {
+          existing.info.status = 'incompatible';
+          existing.info.error = compat.message;
+        } else if (existing.info.status === 'incompatible') {
+          existing.info.status = manifest.backend ? 'stopped' : 'ui-only';
+          existing.info.error = undefined;
+        }
         infos.push(existing.info);
         continue;
       }
+      const compat = this.checkManifest(manifest);
       const runtime: PluginRuntime = {
         info: {
           manifest,
           enabled: this.enabled.has(id),
-          status: manifest.backend ? 'stopped' : 'ui-only',
+          status: compat.ok ? (manifest.backend ? 'stopped' : 'ui-only') : 'incompatible',
+          ...(compat.ok ? {} : { error: compat.message }),
         },
         dir,
         peer: null,
@@ -160,7 +174,7 @@ export class PluginHost {
         watchers: new Map(),
       };
       this.runtimes.set(id, runtime);
-      if (runtime.info.enabled) this.startPlugin(id);
+      if (runtime.info.enabled && compat.ok) this.startPlugin(id);
       infos.push(runtime.info);
     }
     return infos.sort((a, b) => a.manifest.name.localeCompare(b.manifest.name));
@@ -236,6 +250,8 @@ export class PluginHost {
     if (!stat.isDirectory()) return { error: '不是目录' };
     const result = parsePluginManifest(readJson(path.join(abs, 'manifest.json')));
     if (!result.ok) return { error: result.error };
+    const compat = this.checkManifest(result.manifest);
+    if (!compat.ok) return { error: `不兼容：${compat.message ?? '版本范围不满足'}` };
     const id = result.manifest.id;
     const target = path.join(this.opts.pluginsDir, safeDirName(id));
     if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
@@ -373,10 +389,30 @@ export class PluginHost {
     return this.runtimes.get(id) ?? null;
   }
 
+  /**
+   * 清单与当前宿主的兼容性检查（`apiVersion` + `engines.hoshineko`）。
+   *
+   * @param manifest - 已校验的 manifest。
+   * @returns 兼容结果；不兼容时 message 面向用户。
+   */
+  private checkManifest(manifest: PluginManifest): CompatibilityResult {
+    return checkCompatibility(manifest, {
+      hostVersion: this.opts.hostVersion(),
+      hostApiVersion: PLUGIN_API_VERSION,
+    });
+  }
+
   /** 启动一次后端进程 */
   private startPlugin(id: string): void {
     const runtime = this.runtimes.get(id);
     if (!runtime || !runtime.info.manifest.backend) return;
+    const compat = this.checkManifest(runtime.info.manifest);
+    if (!compat.ok) {
+      runtime.info.status = 'incompatible';
+      runtime.info.error = compat.message;
+      this.opts.onChange();
+      return;
+    }
     if (runtime.child || runtime.info.status === 'starting') return;
     runtime.stopping = false;
     runtime.info.status = 'starting';
