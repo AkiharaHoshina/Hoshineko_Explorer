@@ -1,5 +1,153 @@
 # 更新日志
 
+## v5.2.1010 — 插件第二轮评审加固（提交语义 / 快照取消 / Python RPC 与认证）
+
+- 版本号升至 `5.2.1010`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1010.AppImage` / `HoshinekoFM-5.2.1010-size.AppImage`。
+- **提交语义**：`commitStage()` 在 `rename` 成功后即视为已提交；此后 `list()` 抛错返回 `refresh`（并保留已安装目录），toast 通知失败不再影响安装结果。补了两个故障注入测试。
+- **zip 快照**：改为受控流式复制（1 MiB 块、真实字节限额、可取消），源文件用 `O_NOFOLLOW` 打开并基于句柄读取；取消发生在快照阶段也会清理临时目录。新增「取消发生在快照阶段」测试。
+- **Python RPC**：非阻塞 socket + `select`，请求 deadline 覆盖「等写锁 + 发送 + 等响应」；pending 在 `finally` 清理；响应 envelope/id/error 形状校验；拒绝 NaN/Infinity；响应编码失败时回固定错误；通知改为**单一 FIFO 线程**，业务请求限 64 并发。
+- **Python 认证/生命周期**：`connecting → initialized` 状态门禁（初始化前拒绝业务/事件、拒绝重复初始化、token/pluginId/协议版本严格校验）；SIGTERM/SIGINT 与 `plugin/shutdown` 共用停机路径；单键 `event/configChanged` 同步进 `ctx.config`。
+- **跨语言互操作**：新增 Node `RpcPeer` ↔ Python 后端的真实 UDS 测试（初始化、激活、echo、配置单键同步、shutdown/marker）；Python 假宿主补齐「未知 host 方法报错、config.set 返回 true」。
+- **错误分类**：缺失/非法 manifest 统一为 `manifest`，zlib 解压失败归为 `integrity`。
+- **测试**：Node 宿主 28 + 互操作 1、Python 19、SDK 36、CLI 10；e2e 129/131/132/133 全绿。
+
+## v5.2.1009 — 插件 P0-D：Python 参考实现 + 跨语言 fixtures + 作者指南
+
+- 版本号升至 `5.2.1009`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1009.AppImage` / `HoshinekoFM-5.2.1009-size.AppImage`。
+- 新增 `packages/plugin-sdk-python/`（**标准库参考实现**）：UDS + 4 字节大端帧、token 握手、
+  `plugin/ping|activate|shutdown`、`event/fileChanged|configChanged`、`host/log|config|notification|fs.watch`
+  与 `plugin/ui.message`；`create_server()` 返回可阻塞的 `Server`，`PluginContext` 提供与 Node SDK
+  对应的上下文方法；支持有界停机与宿主断连。**不含** UI 直连与原生线程模型（文档已注明）。
+- **跨语言 fixtures**：Python 测试读取与 Node SDK 相同的 `contracts/fixtures/*.json`，验证帧
+  编解码、协议版本、方法表；另有一致性测试「真实 UDS + 假宿主」覆盖握手、心跳、业务方法、
+  错误透传、事件、`host/*` 调用、正常停机、宿主断连、错误 token（12 例）。
+- **作者文档**：新增 `docs/插件作者指南.md`（五分钟 create/build/pack/install、manifest 字段、
+  Node/Python 后端、UI 约束、限额与错误码、调试与发布清单）。
+- `pnpm run test:plugins` 现在同时执行 Node（36 + 10）、宿主（25）与 Python（12）测试；
+  `test:plugins-python` 可单独运行（需要系统 `python3`）。
+
+## v5.2.1008 — 插件 zip 安装使用私有快照（读取期间防替换）
+
+- 版本号升至 `5.2.1008`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1008.AppImage` / `HoshinekoFM-5.2.1008-size.AppImage`。
+- 安装前把 zip 复制到 `os.tmpdir()` 下的私有快照（目录 0700、文件 0600，安装结束即删）：
+  中央目录解析、manifest 读取与解压都只读快照，避免安装期间源包被同步工具/用户替换导致
+  「目录来自 A、数据来自 B」。复制前先做存在性/类型/大小（50 MiB）检查，失败不复制。
+- 单测增至 25 例：在 `onProgress` 中直接删除源包，仍能完成安装且快照目录会被清理。
+
+## v5.2.1007 — 插件安装错误分类（IPC `code` + 本地化提示）
+
+- 版本号升至 `5.2.1007`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1007.AppImage` / `HoshinekoFM-5.2.1007-size.AppImage`。
+
+- **安装结果带稳定错误码**：`plugins:install` / `plugins:install-zip` / `plugins:install-cancel` 失败时返回 `{ ok: false, code, error }`；`code` 覆盖 `aborted` / `timeout` / `incompatible` / `exists` / `unsafe-path` / `limit` / `integrity` / `unsupported` / `manifest` / `not-found` / `busy` / `refresh` / `io` 等，`error` 继续保留文件名/原因等细节。
+- **UI 区分取消与失败**：取消安装提示「安装已取消」（info），超时/不兼容/已安装/刷新失败各有专门文案，其余走「安装失败：细节」；不再把主动取消显示成安装失败。
+- **语言文件补齐**：12 个语言文件新增 5 条安装提示；顺带补上之前缺失的 `plugins_install_cancel`（zh-CT / zh-HK / zh-TW）并统一 zh-AC 的简体文案。
+- **测试**：归档/安装单测 24 例（新增宿主级错误码断言：not-found / unsafe-path / limit / unsupported / integrity / manifest / incompatible / exists / aborted / timeout）；e2e 133 断言取消与未知 requestId 的 `code`；129/131/132/133 全绿。
+
+## v5.2.1006 — 插件 P0-C 评审加固（真实字节预算 / 提交语义 / 取消与畸形归档）
+
+- 版本号升至 `5.2.1006`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1006.AppImage` / `HoshinekoFM-5.2.1006-size.AppImage`。
+
+- **目录安装改为受控异步复制**：新增 `copyPluginTree`，边读边按真实字节计数（单文件/总量/节点预算）、边算 SHA-256、逐文件响应取消；不再「先扫描再 `cpSync`」——否则扫描后文件变大可绕过限额、复制期间也无法取消。
+- **staging 内 manifest 为最终权威**：目录安装复制完成后、zip 解压完成后都重新读取并严格校验 staging 的 manifest；源目录预检只用于快速失败，避免「预检 A、实际装 B」。
+- **统一安装 deadline + 提交前检查取消**：zip 120 秒、目录 300 秒，覆盖复制/解压/finalize；`rename` 前再检查一次，取消后不会再提交。
+- **提交与刷新分离**：`commitStage` 只有 `rename` 成功才算 committed；rename 失败保留 staging 交调用方清理，提交后刷新失败返回「已安装但刷新失败」而不是伪装成未安装。
+- **畸形归档加固**：零压缩数据但声明有内容的条目写盘前拒绝；本地头 CRC/大小与中央目录不一致拒绝；数据区不得越过中央目录且不得互相重叠；中央目录/本地头出现 zip64 extra 明确拒绝；EOCD 注释里的伪签名会先做中央目录结构校验再回退到真实 EOCD；文件/目录冲突改为**逐级祖先检查**；新增文件系统节点预算（20000，含隐式目录），防止大量隐式目录放大。
+- **取消 IPC 绑定窗口**：`requestId` 按窗口 + 完整 id 定位（不截断），重复 id 直接拒绝，窗口销毁时自动中止；UI 的安装状态改为窗口级，切走设置页再回来仍能取消。
+- **严格 manifest 一致性**：`permissions` 超过 64 项/空串/重复、`engines.hoshineko` 空串、`contributes:null` 安装期直接拒绝；未知权限与未知图标一样只告警（审计约定）；`integrity.json` 不再接受目录路径（结尾 `/`），体积上限从 1 MiB 放宽到 4 MiB（10,000 条记录也能装下）。
+- **测试**：归档/安装单测扩到 22 例（零压缩数据、本地头 CRC、祖先冲突、节点预算、伪 EOCD、进行中取消、integrity 目录路径、权限表、`copyPluginTree`）；e2e 133 增加「进行中安装可被取消」实测；129/131/132/133 全绿。
+
+## v5.2.1005 — 插件 P0-C：严格 zip 安装（限额 / 路径 / 哈希 / 原子提升）
+
+- 版本号升至 `5.2.1005`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1005.AppImage` / `HoshinekoFM-5.2.1005-size.AppImage`。
+
+- **自研 zip 解析（新 `electron/plugins/archive.ts`）**：直接读中央目录，**写盘前**校验条目路径/类型/大小/数量；不再用 `unzip -Z1` + `unzip -d`（旧流程会在解压后才查链接）。只支持 store/deflate；明确拒绝 zip64、加密、分卷、符号链接、特殊文件、setuid/setgid、`..`/绝对路径/反斜杠/控制字符/重复规范化路径/文件与目录同名。
+- **限额落地**（设计文档 §7.3）：压缩包 50 MiB、解压总量 200 MiB、单文件 100 MiB、条目 10000、路径深度 32、manifest 256 KiB、总超时 120 秒；解压按**实际写出字节**统计（声明值不可信），边写边算 CRC32 与 SHA-256。
+- **integrity.json**：校验算法/路径/大小/哈希/权限与文件集合（拒绝未列出文件与缺失文件，自身不参与）；缺失时只提示「旧包未校验哈希」，不阻断旧包安装。
+- **入口与权限**：manifest 引用的后端/视图入口必须存在；权限归一为普通文件 `0644`、仅声明过的 native 入口 `0755`；native 入口缺失执行位会被补上。
+- **安装期严格 manifest**：贡献点 id 唯一、图标/入口格式合法、侧边栏引用有效；坏条目不再静默裁剪（目录与 zip 安装一致）。未知图标只告警（附宿主图标子集候选表，`scripts/subset-icons.py` 生成 `electron/plugins/iconAllowlist.ts`）。
+- **原子提升**：先解压/复制到插件目录下的 `.staging-*`（`list()` 跳过点目录），全部校验通过后 `rename`；失败/取消删除 staging，超 1 小时的残留会在下次安装时清理。目录安装也改为同一套 staging + 校验（此前直接 `cpSync` 到正式目录）。
+- **可取消**：安装链路全程 `AbortSignal`；新增 IPC `plugins:install-cancel` 与 preload `pluginsInstallCancel`，插件页 zip 安装期间按钮变为「取消安装」。
+- **测试**：新增 `scripts/tests/plugin-archive.test.mjs`（13 例，`pnpm run test:plugins-host`，随 `test:plugins` 执行）与 e2e 133（正常/legacy/符号链接/坏哈希/缺入口/native 执行位/重复安装/取消通道）；e2e 129/131/132 回归通过。
+
+## v5.2.1004 — 插件 P0-B 评审加固（SDK 生命周期 / CLI 输出安全 / UI 预设）
+
+- 版本号升至 `5.2.1004`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1004.AppImage` / `HoshinekoFM-5.2.1004-size.AppImage`。
+
+- **CLI 输出安全**：`build --out` 拒绝项目根/祖先；覆盖已有目录要求空目录或 `.hoshineko-build.json` marker（不再无条件 `rm -rf`）；唯一临时目录 + 旧产物备份/回滚；拒绝符号链接/特殊文件；`files` 不能覆盖 `ui/`、`backend/`、`manifest.json`。
+- **UI 预设修正**：入口改为**动态 import 作者模块**（runtime 注入后才求值），`createContext`/`memo`/`forwardRef` 等模块级调用可用；`react` 导出改为宿主真实值（`Fragment`/`StrictMode`/`Suspense`/`Children`/`version` 不再是函数包装）；支持 `export default` 组件（含 `memo()` 返回值）；`import './x.css'` 明确构建失败。
+- **SDK 生命周期/并发**：RPC dispatch 增加最终错误边界（处理完成前断连不再产生未处理拒绝）；`error.data` 不可序列化时自动丢弃；数字 id 与字符串 id 严格区分；UI 直连未认证连接不进入 `emitDirect` 广播集合且有 10s 期限；`plugin/shutdown` / SIGTERM / 宿主断连共用有界停机路径（默认 2s）且宿主断连也执行 `onShutdown`；启动失败结算 `ready`/`closed`，停止期间取消连接重试；文件/配置回调支持 async 并捕获拒绝；假宿主在「连接前崩溃/不连接」时限时失败并带输出。
+- **宿主修复**：`host/config.set` 的 `event/configChanged` 只发给目标插件（此前广播会让其他插件写入错误快照）；`host/config.get` 缺失键返回 `null`（`undefined` 会丢 result）；`PluginView` 复用已有 shadow root（插件列表/状态变化导致 effect 重跑时二次 `attachShadow` 会崩）。
+- **契约**：`initializeParams.config` 标明为设置项短键；`configChangedEvent` 增加 `anyOf`；`host/config.get` 缺失值为 `null`。
+- **测试**：SDK 36 例、CLI 10 例；真实宿主回归 129/131/132 + CLI 产物（模块级 React API / default-only / 后端 RPC）全绿；`pack` 两次 SHA-256 仍一致。
+
+## v5.2.1003 — 插件 P0-B：CLI 与官方 UI 运行时预设
+
+- 版本号升至 `5.2.1003`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1003.AppImage` / `HoshinekoFM-5.2.1003-size.AppImage`。
+
+- **`@hoshineko/plugin-cli`**（`packages/plugin-cli`，私有工作区包）：`hoshineko-plugin create/build/pack/doctor`。
+  - `create`：`ui-backend` / `ui-only` / `backend-only` 模板；目录非空拒绝。
+  - `build`：按 `hoshineko.config.mjs` 的入口映射构建 UI/后端，改写 manifest 入口，先写临时目录、全成功才提升 `dist/`。
+  - `pack`：排序 + 固定 mtime + `zip -X`，产出 `integrity.json`（size/mode/sha256）、zip 与 `.sha256` 旁车；同输入 hash 可复现。
+  - `doctor`：Node/esbuild/manifest/源入口/zip 工具/既有 dist 一致性。
+- **官方 UI 预设（esbuild 运行时 shim）**：`react` / `react-dom/client` / `react/jsx-runtime` alias 到延迟读取宿主 `api.React`/`api.createRoot` 的垫片，自动 JSX 可用；直接打包 `@material/web`/`lit`/UI 包会构建失败（改从 `api.ui` 取），避免双实例白屏。
+- 后端构建内联 `@hoshineko/plugin-sdk-node`，安装包自包含。
+- 测试：CLI 6 例（create/build/pack 可复现/material-web 拒绝/doctor）；真实宿主 smoke：空目录 `create` → `build` → 启用 → React shim 挂载 → 后端 RPC 通过。
+
+## v5.2.1002 — 插件 P0-B：后端 SDK 与假宿主
+
+- 版本号升至 `5.2.1002`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1002.AppImage` / `HoshinekoFM-5.2.1002-size.AppImage`。
+
+- **`@hoshineko/plugin-sdk-node`**（`packages/plugin-sdk-node`，私有工作区包）：`createServer({ methods, uiMethods, onActivate, onFileChanged, onConfigChanged })
+  封装 UDS 连接、4 字节大端帧、token 握手、`plugin/ping` 心跳应答、`plugin/shutdown`、`host/*` 调用与 UI 直连监听；错误用 `RpcError(code,message,data)` 保留 code/data（修复宿主侧同类缺陷的对照实现）。
+- **假宿主 `@hoshineko/plugin-sdk-node/testing`**：`createTestHost()` 不启 Electron 即可驱动后端（握手/激活/RPC/配置/通知/`fs.watch` → `event/fileChanged`/UI 直连/停机），样例与单元测试共用。
+- **契约补齐**：`contracts/methods.json` / `protocol.json` 新增宿主实际会发的 `event/configChanged`（单键 `{key,value}` 与激活后快照 `{config}`）。
+- **测试**：`node --test` 30 例（帧边界、双向 RPC、错误码/字符串 id/断线、SDK 端到端、契约漂移检查）。
+- 样例 `plugin-helloworld` 后端从手写协议改为 SDK，fake-host 改为 `createTestHost`；真实宿主 smoke（启用/侧边栏/中继 RPC/直连/fileChanged）通过。
+
+## v5.2.1001 — 插件 P0-A：公开契约 / 类型接线 / 版本门控
+
+- 版本号升至 `5.2.1001`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1001.AppImage` / `HoshinekoFM-5.2.1001-size.AppImage`。
+
+- **公开契约**：新增 `contracts/`（manifest schema、wire 协议与方法表、fixtures；标 DRAFT，已知实现差异逐条记录）。
+- **类型接线**：新增 `packages/plugin-api`（`manifest`/`protocol`/`ui` 公开类型）；`PluginView` 改用公开 `PluginUiApi`，在 IPC 边界把 `unknown` 窄化为 `Json`。
+- **版本门控**：新增 `electron/plugins/compat.ts`（无依赖轻量 semver）校验 `apiVersion` 与 `engines.hoshineko`；安装不兼容直接拒绝，启用/启动置 `status: 'incompatible'` 且不 spawn，`engines` 缺失放行（仅警告）；设置页新增「不兼容」状态（12 个语言文件）。
+- e2e 新增 132（apiVersion/engines 不兼容、安装拒绝、缺失 engines 放行）。
+
+## v5.2.1000 — 插件体系 v1.5
+
+- 版本号升至 `5.2.1000`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1000.AppImage` / `HoshinekoFM-5.2.1000-size.AppImage`。
+
+- **原生后端**：`manifest.backend.kind` 新增 `native`，直接启动可执行文件（同一 UDS/JSON-RPC 协议、token、心跳与崩溃退避）；启动前校验可执行位。
+- **`event/fileChanged`**：后端可 `host/fs.watch` / `host/fs.unwatch`（需 `fs.read`，绝对路径 + realpath 校验，非递归）；文件变化推送给插件后端，再经 `plugin/ui.message` 到达插件 UI。
+- **UI↔后端直连**：插件可选监听 `HOSHINEKO_PLUGIN_UI_SOCKET`；preload `pluginsOpenDirect` 直接连入 UDS（首帧 token），`api.backend.openDirect()` 提供 `call/notify/onMessage/close`，不经过主进程 RPC 中继。
+- **zip 安装**：设置页新增「从 zip 安装」；`unzip -Z1` 校验条目，拒绝 zip-slip（绝对路径、`..`、反斜杠），支持 manifest 在根或单一顶层目录。
+- e2e 新增 131（原生后端、fileChanged→UI、UI 直连 echo/推送、zip 安装与 zip-slip 拒绝）。
+
+## v5.1.1003 — 选择器初始加载竞态修复 / 设置页焦点滚动底部裁剪
+
+- 版本号升至 `5.1.1003`；AppImage 产物名变为
+  `HoshinekoFM-5.1.1003.AppImage` / `HoshinekoFM-5.1.1003-size.AppImage`。
+- **修复选择器初始目录加载覆盖用户导航**：慢盘/大目录下，默认目录的迟到
+  `listDir` 结果会把用户刚点击的固定项/目录顶回默认目录。现增加目录加载
+  序号守卫，用户已主动导航/搜索时初始加载整体让位，目录与搜索互相作废在途
+  结果；新增 e2e 130。
+- **修复设置页焦点滚动底部裁剪**：Chromium 只保证内层 focusable 可见，
+  关于页 GitHub 按钮底部描边被滚动容器裁掉；focusin 后按宿主底与容器底的
+  差额做最小滚动补量。关于页 banner 增加固有 width/height，减少图片解码时
+  的布局位移。
+- e2e 32 改为等待翻页动画结束而非固定 220ms；e2e 129 插件夹具移入仓库。
+
 ## v5.1.1002 — 关于页横幅更新
 
 - 版本号升至 `5.1.1002`；AppImage 产物名变为

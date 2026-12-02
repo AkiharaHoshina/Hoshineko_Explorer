@@ -1,6 +1,6 @@
 import type { IFile, AllDevice, GvfsVolume } from './files';
 import type { PickerConfig, PinnedDirEntry, PickerViewPrefs, PickerThemeSnapshot, PickerSettings } from './picker';
-import type { PluginInfo, PluginCallResult, PluginConfigResult } from './plugin';
+import type { PluginInfo, PluginCallResult, PluginConfigResult, PluginInstallResult, PluginInstallErrorCode } from './plugin';
 
 export interface IDrive {
     name: string;
@@ -304,11 +304,27 @@ export interface IElectronAPI {
     /** 扫描插件目录并返回启停/运行状态 */
     pluginsList: () => Promise<PluginInfo[]>;
     /** 启用/停用一个插件（返回更新后的信息或错误） */
-    pluginsSetEnabled: (id: string, enabled: boolean) => Promise<PluginInfo | { ok: false; error: string }>;
+    pluginsSetEnabled: (id: string, enabled: boolean) => Promise<PluginInfo | { ok: false; error: string; code: PluginInstallErrorCode }>;
     /** 调用插件后端方法（JSON-RPC） */
     pluginsCall: (id: string, method: string, params?: unknown) => Promise<PluginCallResult>;
     /** 从目录安装插件（v1 手动安装；zip 属 v1.5） */
-    pluginsInstall: (dir: string) => Promise<PluginInfo | { ok: false; error: string }>;
+    pluginsInstall: (dir: string) => Promise<PluginInstallResult>;
+    /** 从 zip 安装插件（P0-C 严格校验；可传 requestId 配合取消） */
+    pluginsInstallZip: (zipPath: string, requestId?: string) => Promise<PluginInstallResult>;
+    /** 取消进行中的 zip 安装（requestId 与安装时一致） */
+    pluginsInstallCancel: (requestId: string) => Promise<{ ok: true } | { ok: false; error: string; code: PluginInstallErrorCode }>;
+    /**
+     * 打开插件 UI 直连通道（v1.5）：preload 经 UDS 直连插件后端自行监听的
+     * `HOSHINEKO_PLUGIN_UI_SOCKET`，不经过主进程 RPC 中继。插件未实现时 reject。
+     */
+    pluginsOpenDirect: (id: string) => Promise<{
+      call: (method: string, params?: unknown) => Promise<unknown>;
+      notify: (method: string, params?: unknown) => void;
+      onMessage: (callback: (method: string, params: unknown) => void) => () => void;
+      close: () => void;
+    }>;
+    /** 订阅插件后端主动消息（plugin/ui.message） */
+    onPluginUiMessage: (pluginId: string, callback: (payload: unknown) => void) => () => void;
     /** 卸载插件（删安装目录，数据目录保留） */
     pluginsUninstall: (id: string) => Promise<{ ok: boolean; error?: string }>;
     /** 读取插件自己的配置键（缺省回落 manifest 默认值） */

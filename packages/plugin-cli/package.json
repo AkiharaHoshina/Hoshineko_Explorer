@@ -1,0 +1,27 @@
+{
+  "name": "@hoshineko/plugin-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "HoshinekoFM 插件 CLI：create / build / pack / doctor（P0-B）",
+  "bin": {
+    "hoshineko-plugin": "./src/cli.js"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./config": "./src/config.js"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@hoshineko/plugin-sdk-node": "workspace:*",
+    "esbuild": "0.28.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

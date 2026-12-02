@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "plugin/initialize",
+  "params": {
+    "protocolVersion": 1,
+    "apiVersion": "1.0.0",
+    "token": "5f2c0a...host-token",
+    "pluginId": "dev.hoshineko.helloworld",
+    "instanceId": "0b6f2e1a-illustrative",
+    "locale": "zh-CN",
+    "config": { "showTimestamps": true },
+    "permissions": ["fs.read"]
+  }
+}
