@@ -390,11 +390,32 @@ export class PluginHost {
     } catch (error) {
       return { committed: false, error: `安装失败：${(error as Error).message}`, code: 'io' };
     }
-    const info = this.list().find((p) => p.manifest.id === manifest.id) ?? null;
-    if (!info) {
-      return { committed: true, error: '已复制到插件目录，但刷新插件列表失败；请重新打开设置页', code: 'refresh' };
+
+    // rename 成功即已提交：后续刷新/通知失败都不能再退回「未安装」
+    let info: PluginInfo | null;
+    try {
+      info = this.list().find((p) => p.manifest.id === manifest.id) ?? null;
+    } catch (error) {
+      return {
+        committed: true,
+        error: `已安装到插件目录，但刷新插件列表失败：${(error as Error).message}；请重新打开设置页`,
+        code: 'refresh',
+      };
     }
-    if (warnings.length > 0) this.opts.notify(warnings.join('；'));
+    if (!info) {
+      return {
+        committed: true,
+        error: '已安装到插件目录，但刷新插件列表失败；请重新打开设置页',
+        code: 'refresh',
+      };
+    }
+    if (warnings.length > 0) {
+      try {
+        this.opts.notify(warnings.join('；'));
+      } catch {
+        // 提示失败不影响安装结果
+      }
+    }
     return { committed: true, info };
   }
 

@@ -76,5 +76,8 @@ PYTHONPATH=packages/plugin-sdk-python \
 ## 限制
 
 - 单帧 4 MiB；大文件不要整体塞进 JSON。
-- `json.dumps` 会把 `datetime` 等转成字符串（`default=str`），跨语言实现请自行约束数据形状。
-- 参考实现按「每个请求一个线程」处理，不做速率限制；正式插件请复用 Node SDK 或自行加锁。
+- 编码使用 `allow_nan=False`：`NaN`/`Infinity` 会以 `FrameError` 拒绝（不是标准 JSON）。
+- 业务返回值里的 `datetime` 等不可序列化对象会经 `json.dumps(default=str)` 转成字符串；参数/通知没有这层兜底。
+- 业务请求最多 64 个并发线程；通知在单一 FIFO 线程处理（慢回调会阻塞后续事件，但不会阻塞读响应）。
+- 认证状态机：`initialize` 之前只接受 `plugin/shutdown` 与初始化本身；`token`/`pluginId`/协议版本不符会拒绝并关闭连接。
+- 参考实现仍不包含 UI 直连；需要 `api.backend.openDirect()` 的插件请用 Node SDK。

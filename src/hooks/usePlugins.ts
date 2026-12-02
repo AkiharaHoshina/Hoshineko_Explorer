@@ -91,28 +91,30 @@ export function usePlugins(): UsePluginsResult {
     }
   }, [reload]);
 
-  const install = useCallback(async (dir: string) => {
+  const install = useCallback(async (dir: string): Promise<PluginInstallOutcome> => {
     try {
       const res = await window.electron?.pluginsInstall?.(dir);
       await reload();
-      if (res && 'ok' in res && res.ok === false) return { ok: false, error: res.error, code: res.code };
-      if (res && 'error' in res) return { ok: false, error: (res as { error: string }).error };
+      if (!res) return { ok: false, code: 'unknown', error: '主进程未返回安装结果' };
+      if ('ok' in res && res.ok === false) return { ok: false, error: res.error, code: res.code };
+      if ('error' in res && res.error) return { ok: false, code: 'unknown', error: res.error };
       return { ok: true };
     } catch (error) {
-      return { ok: false, error: (error as Error)?.message ?? String(error) };
+      return { ok: false, code: 'unknown', error: (error as Error)?.message ?? String(error) };
     }
   }, [reload]);
 
-  const installZip = useCallback(async (zipPath: string, requestId?: string) => {
+  const installZip = useCallback(async (zipPath: string, requestId?: string): Promise<PluginInstallOutcome> => {
     if (requestId) setActiveZipInstall(requestId);
     try {
       const res = await window.electron?.pluginsInstallZip?.(zipPath, requestId);
       await reload();
-      if (res && 'ok' in res && res.ok === false) return { ok: false, error: res.error, code: res.code };
-      if (res && 'error' in res) return { ok: false, error: (res as { error: string }).error };
+      if (!res) return { ok: false, code: 'unknown', error: '主进程未返回安装结果' };
+      if ('ok' in res && res.ok === false) return { ok: false, error: res.error, code: res.code };
+      if ('error' in res && res.error) return { ok: false, code: 'unknown', error: res.error };
       return { ok: true };
     } catch (error) {
-      return { ok: false, error: (error as Error)?.message ?? String(error) };
+      return { ok: false, code: 'unknown', error: (error as Error)?.message ?? String(error) };
     } finally {
       if (requestId && activeZipInstall === requestId) setActiveZipInstall(null);
     }

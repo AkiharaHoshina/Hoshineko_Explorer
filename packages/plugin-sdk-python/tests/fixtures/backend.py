@@ -17,6 +17,11 @@ def read_greeting(params, ctx):
     return {"greeting": ctx.get_config("greeting")}
 
 
+def config_value(params, ctx):
+    """业务方法：读上下文里的配置快照（验证单键更新）。"""
+    return {"greeting": ctx.config.get("greeting")}
+
+
 def fail(params, ctx):
     """业务方法：抛业务错误（验证错误透传）。"""
     raise RpcError(-32000, "boom")
@@ -42,7 +47,7 @@ def on_shutdown():
 
 
 server = create_server(
-    {"echo": echo, "readGreeting": read_greeting, "fail": fail},
+    {"echo": echo, "readGreeting": read_greeting, "configValue": config_value, "fail": fail},
     on_activate=on_activate,
     on_config_changed=on_config_changed,
     on_shutdown=on_shutdown,

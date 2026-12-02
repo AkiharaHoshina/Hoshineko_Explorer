@@ -16,6 +16,11 @@ class FrameError(Exception):
     """帧非法（超长、JSON 解析失败、长度不足）。"""
 
 
+def _reject_constant(value: str) -> None:
+    """拒绝 NaN/Infinity（不是标准 JSON）。"""
+    raise ValueError(f"不接受非标准 JSON 常量：{value}")
+
+
 def encode_frame(value: Any) -> bytes:
     """把任意 JSON 值编码成一帧。
 
@@ -29,7 +34,12 @@ def encode_frame(value: Any) -> bytes:
         FrameError: 序列化失败或超过单帧上限。
     """
     try:
-        body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
     except (TypeError, ValueError) as error:  # 不可序列化的值
         raise FrameError(f"无法序列化帧内容：{error}") from error
     if len(body) > MAX_FRAME_BYTES:
@@ -58,6 +68,9 @@ def decode_frame(buffer: bytes) -> tuple[Any, bytes] | None:
         return None
     body = buffer[4 : 4 + length]
     try:
-        return json.loads(body.decode("utf-8")), buffer[4 + length :]
+        return json.loads(
+            body.decode("utf-8"),
+            parse_constant=_reject_constant,
+        ), buffer[4 + length :]
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise FrameError(f"帧正文不是合法 UTF-8 JSON：{error}") from error

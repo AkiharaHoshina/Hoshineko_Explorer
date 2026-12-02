@@ -504,7 +504,7 @@ export async function inspectArchive(
     if (candidates.length === 1) {
       prefix = `${candidates[0]}/`;
     } else {
-      fail('插件包根目录缺少 manifest.json', 'format');
+      fail('插件包根目录缺少 manifest.json', 'manifest');
     }
   }
 
@@ -524,12 +524,12 @@ export async function inspectArchive(
   if (remaining.length === 0) fail('插件包是空的', 'format');
   for (const entry of remaining) {
     if (entry.path === 'manifest.json') {
-      if (entry.directory) fail('manifest.json 必须是文件', 'format');
+      if (entry.directory) fail('manifest.json 必须是文件', 'manifest');
       if (entry.size > cfg.manifestBytes) fail('manifest.json 超过 256 KiB 上限', 'limit');
       manifestEntry = entry;
     }
   }
-  if (!manifestEntry) fail('插件包根目录缺少 manifest.json（顶层目录布局下也找不到）', 'format');
+  if (!manifestEntry) fail('插件包根目录缺少 manifest.json（顶层目录布局下也找不到）', 'manifest');
 
   return {
     prefix,
@@ -710,7 +710,12 @@ export async function extractArchive(
       } catch (error) {
         if (error instanceof ArchiveError) throw error;
         if (signal?.aborted) throw abortError(signal, cfg.timeoutMs);
-        throw new ArchiveError(`解压失败：${entry.rawName}（${(error as Error).message}）`, 'io');
+        // zlib 错误属于内容/完整性问题，其余按 IO 处理
+        const code = (error as NodeJS.ErrnoException)?.code ?? '';
+        throw new ArchiveError(
+          `解压失败：${entry.rawName}（${(error as Error).message}）`,
+          code.startsWith('Z_') ? 'integrity' : 'io',
+        );
       }
       const measured = meter.result();
       if (measured.bytes !== entry.size) {

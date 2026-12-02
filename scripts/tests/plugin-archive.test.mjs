@@ -551,7 +551,7 @@ test('copyPluginTree：复制时计量并拒绝超限/符号链接/取消', asyn
 
 
 /** 创建只用于安装测试的宿主（不启动任何插件） */
-function makeHost() {
+function makeHost(overrides = {}) {
   const root = tempDir('hoshineko-p0c-host-');
   return {
     host: new PluginHost({
@@ -564,6 +564,7 @@ function makeHost() {
       stateFile: path.join(root, 'state.json'),
       locale: () => 'zh-CN',
       hostVersion: () => '5.2.1007',
+      ...overrides,
     }),
     root,
   };
@@ -617,4 +618,41 @@ test('安装失败带稳定错误码：exists / aborted / timeout', async () => 
   await new Promise((resolve) => setTimeout(resolve, 10));
   const timedOut = await host.installFromArchive(zip, { signal: timeoutSignal });
   assert.equal(timedOut.code, 'timeout');
+});
+
+
+test('提交后刷新失败仍保留已安装目录，并返回 refresh', async () => {
+  const { host, root } = makeHost();
+  const refreshManifest = manifest({ id: 'dev.test.refresh', name: 'Refresh' });
+  const zip = writeZip('refresh.zip', pluginFiles(refreshManifest));
+  // 模拟 rename 之后 list() 抛错
+  host.list = () => { throw new Error('scan failed'); };
+  const result = await host.installFromArchive(zip);
+  assert.equal(result.code, 'refresh');
+  assert.equal(fs.existsSync(path.join(root, 'plugins', 'dev.test.refresh', 'manifest.json')), true);
+});
+
+test('安装成功但 toast 通知失败不影响结果', async () => {
+  const { host, root } = makeHost({ notify: () => { throw new Error('toast failed'); } });
+  const result = await host.installFromArchive(writeZip('notify.zip', pluginFiles()));
+  assert.equal(result.manifest?.id, 'dev.test.hello');
+  assert.equal(fs.existsSync(path.join(root, 'plugins', 'dev.test.hello', 'manifest.json')), true);
+});
+
+test('prepareArchiveToStage：取消信号在快照阶段生效且不残留快照', async () => {
+  const zip = writeZip('cancel-snapshot.zip', pluginFiles());
+  const countSnapshots = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('hoshineko-plugin-snapshot-')).length;
+  const before = countSnapshots();
+  const controller = new AbortController();
+  controller.abort();
+  await rejectsWith(
+    () => prepareArchiveToStage({
+      zipPath: zip,
+      stageDir: tempDir(),
+      signal: controller.signal,
+      checkCompatibility: () => ({ ok: true }),
+    }),
+    /安装已取消/,
+  );
+  assert.equal(countSnapshots(), before);
 });

@@ -9,8 +9,10 @@
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
+import signal
 import socket
 import sys
 import threading
@@ -19,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .constants import PLUGIN_API_VERSION, PLUGIN_PROTOCOL_VERSION, SDK_VERSION
-from .rpc import INTERNAL_ERROR, METHOD_NOT_FOUND, RpcError, RpcPeer
+from .rpc import INVALID_PARAMS, INVALID_REQUEST, INTERNAL_ERROR, METHOD_NOT_FOUND, RpcError, RpcPeer
 
 #: 业务方法处理器：``(params, ctx) -> result``。
 MethodHandler = Callable[[Any, "PluginContext"], Any]
@@ -156,6 +158,8 @@ class Server:
         self._shutdown_lock = threading.Lock()
         self._shutdown_done = False
         self._unauthorized = False
+        self._initialized = False
+        self._signals_installed = False
 
     def start(self) -> int:
         """连接宿主并阻塞到停机。
@@ -168,6 +172,7 @@ class Server:
         """
         if not self.socket_path:
             raise RuntimeError("缺少 HOSHINEKO_PLUGIN_SOCKET")
+        self._install_signal_handlers()
         sock = self._connect()
         self._peer = RpcPeer(
             sock,
@@ -198,9 +203,29 @@ class Server:
                     time.sleep(self.connect_retry_delay)
         raise RuntimeError(f"无法连接宿主 {self.socket_path}：{last_error}")
 
+    def _install_signal_handlers(self) -> None:
+        """SIGTERM/SIGINT 走与 plugin/shutdown 相同的停机路径。"""
+        if self._signals_installed:
+            return
+        self._signals_installed = True
+
+        def handler(_signum: int, _frame: Any) -> None:
+            self.stop()
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                # 非主线程 / 受限环境：由宿主断连或显式 stop() 兜底
+                pass
+
     def _handle_request(self, method: str, params: Any) -> Any:
         if method == "plugin/initialize":
-            return self._initialize(params or {})
+            return self._initialize(params)
+        if self._unauthorized:
+            raise RpcError(UNAUTHORIZED, "认证失败")
+        if not self._initialized:
+            raise RpcError(UNAUTHORIZED, "尚未完成初始化")
         if method == "plugin/ping":
             return "pong"
         handler = self.methods.get(method)
@@ -208,16 +233,26 @@ class Server:
             raise RpcError(METHOD_NOT_FOUND, f"未知方法：{method}")
         return _normalize(handler(params if params is not None else {}, self.context))
 
-    def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
-        if not self.token or params.get("token") != self.token:
-            self._unauthorized = True
-            threading.Timer(0.1, self._close_after_unauthorized).start()
+    def _initialize(self, params: Any) -> dict[str, Any]:
+        if self._initialized:
+            raise RpcError(INVALID_REQUEST, "重复初始化")
+        if self._unauthorized:
+            raise RpcError(UNAUTHORIZED, "认证失败")
+        if not isinstance(params, dict):
+            raise RpcError(INVALID_PARAMS, "initialize 参数必须是对象")
+        protocol_version = params.get("protocolVersion")
+        if protocol_version != PLUGIN_PROTOCOL_VERSION:
+            self._reject_authorization()
+            raise RpcError(UNAUTHORIZED, f"协议版本不兼容：{protocol_version}")
+        token = params.get("token")
+        if not self.token or not isinstance(token, str) or not hmac.compare_digest(token, self.token):
+            self._reject_authorization()
             raise RpcError(UNAUTHORIZED, "token 无效")
-        if self.plugin_id and params.get("pluginId") and params["pluginId"] != self.plugin_id:
-            self._unauthorized = True
-            threading.Timer(0.1, self._close_after_unauthorized).start()
+        requested_plugin_id = params.get("pluginId")
+        if self.plugin_id and requested_plugin_id != self.plugin_id:
+            self._reject_authorization()
             raise RpcError(UNAUTHORIZED, "pluginId 不匹配")
-        self.plugin_id = params.get("pluginId") or self.plugin_id
+        self.plugin_id = requested_plugin_id or self.plugin_id
         self.context.plugin_id = self.plugin_id
         self.context.instance_id = params.get("instanceId")
         self.context.api_version = params.get("apiVersion") or PLUGIN_API_VERSION
@@ -226,20 +261,27 @@ class Server:
         self.context.config = dict(config) if isinstance(config, dict) else {}
         permissions = params.get("permissions")
         if isinstance(permissions, list):
-            self.context.permissions = [str(item) for item in permissions]
+            self.context.permissions = [str(item) for item in permissions if isinstance(item, str)]
+        self._initialized = True
         return {
             "methods": sorted(self.methods.keys()),
             "protocolVersion": PLUGIN_PROTOCOL_VERSION,
             "sdk": f"python/{SDK_VERSION}",
         }
 
+    def _reject_authorization(self) -> None:
+        self._unauthorized = True
+        threading.Timer(0.1, self._close_after_unauthorized).start()
+
     def _handle_notification(self, method: str, params: Any) -> None:
+        if method == "plugin/shutdown":
+            self._shutdown("plugin/shutdown")
+            return
+        if self._unauthorized or not self._initialized:
+            return
         if method == "plugin/activate":
             if self.on_activate is not None:
                 self.on_activate(self.context)
-            return
-        if method == "plugin/shutdown":
-            self._shutdown("plugin/shutdown")
             return
         if method == "event/fileChanged":
             if self.on_file_changed is not None:
@@ -247,8 +289,13 @@ class Server:
             return
         if method == "event/configChanged":
             event = params if isinstance(params, dict) else {}
-            if "config" in event and isinstance(event["config"], dict):
-                self.context.config = dict(event["config"])
+            config = event.get("config")
+            if isinstance(config, dict):
+                self.context.config = dict(config)
+            else:
+                key = event.get("key")
+                if isinstance(key, str):
+                    self.context.config[key] = event.get("value")
             if self.on_config_changed is not None:
                 self.on_config_changed(event, self.context)
 

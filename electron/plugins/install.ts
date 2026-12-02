@@ -11,7 +11,7 @@
  * 设计文档：`docs/插件工具链设计.md` §7.3 / §7.4。
  */
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { constants as fsConstants, createReadStream, createWriteStream } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -513,34 +513,74 @@ export async function finalizeStagedTree(
 async function snapshotArchive(
   zipPath: string,
   limits: Partial<ArchiveLimits> = {},
+  signal?: AbortSignal,
 ): Promise<{ path: string; dispose: () => Promise<void> }> {
   const cfg: ArchiveLimits = { ...DEFAULT_ARCHIVE_LIMITS, ...limits };
-  let stat;
+  const checkAbort = (): void => {
+    if (signal?.aborted) throw signalError(signal);
+  };
+  checkAbort();
+
+  // O_NOFOLLOW：拒绝「最后一段是符号链接」的源包；打开后所有读取都基于该句柄，
+  // 复制期间即使路径被替换也不会读到另一个文件
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let source;
   try {
-    stat = await fsp.lstat(zipPath);
-  } catch {
-    fail('插件包不存在或无法访问', 'not-found');
-  }
-  if (stat.isSymbolicLink()) fail('插件包不能是符号链接', 'unsafe-path');
-  if (!stat.isFile()) fail('插件包不是普通文件');
-  if (stat.size > cfg.archiveBytes) {
-    fail(`插件包超过 ${Math.round(cfg.archiveBytes / 1024 / 1024)} MiB 上限`, 'limit');
-  }
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), SNAPSHOT_PREFIX));
-  const snapshot = path.join(dir, 'plugin.zip');
-  try {
-    await fsp.copyFile(zipPath, snapshot);
-    await fsp.chmod(snapshot, 0o600);
+    source = await fsp.open(zipPath, flags);
   } catch (error) {
-    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') fail('插件包不存在或无法访问', 'not-found');
+    if (code === 'ELOOP') fail('插件包不能是符号链接', 'unsafe-path');
     fail(`读取插件包失败：${(error as Error).message}`, 'io');
   }
-  return {
-    path: snapshot,
-    dispose: async () => {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-    },
-  };
+  let dir: string | null = null;
+  try {
+    const stat = await source.stat();
+    if (!stat.isFile()) fail('插件包不是普通文件');
+    if (stat.size > cfg.archiveBytes) {
+      fail(`插件包超过 ${Math.round(cfg.archiveBytes / 1024 / 1024)} MiB 上限`, 'limit');
+    }
+    dir = await fsp.mkdtemp(path.join(os.tmpdir(), SNAPSHOT_PREFIX));
+    const snapshot = path.join(dir, 'plugin.zip');
+    let target;
+    try {
+      target = await fsp.open(snapshot, 'wx', 0o600);
+    } catch (error) {
+      fail(`创建安装快照失败：${(error as Error).message}`, 'io');
+    }
+    try {
+      const chunk = Buffer.alloc(1024 * 1024);
+      let copied = 0;
+      let offset = 0;
+      for (;;) {
+        checkAbort();
+        const { bytesRead } = await source.read(chunk, 0, chunk.length, offset);
+        if (bytesRead === 0) break;
+        copied += bytesRead;
+        if (copied > cfg.archiveBytes) {
+          fail(`插件包超过 ${Math.round(cfg.archiveBytes / 1024 / 1024)} MiB 上限`, 'limit');
+        }
+        await target.write(chunk.subarray(0, bytesRead));
+        offset += bytesRead;
+      }
+      if (copied !== stat.size) {
+        fail('插件包在复制期间发生变化（大小不一致）', 'io');
+      }
+    } finally {
+      await target.close().catch(() => {});
+    }
+    return {
+      path: snapshot,
+      dispose: async () => {
+        if (dir) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+      },
+    };
+  } catch (error) {
+    if (dir) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  } finally {
+    await source.close().catch(() => {});
+  }
 }
 
 /**
@@ -558,7 +598,7 @@ export async function prepareArchiveToStage(options: {
   /** 解压进度（文件名；测试/诊断用） */
   onProgress?: (file: string) => void;
 }): Promise<PreparedPlugin> {
-  const snapshot = await snapshotArchive(options.zipPath, options.limits);
+  const snapshot = await snapshotArchive(options.zipPath, options.limits, options.signal);
   try {
     const inspection = await inspectArchive(snapshot.path, options.limits);
     const manifestText = (await readArchiveEntry(snapshot.path, inspection.manifestEntry)).toString('utf-8');

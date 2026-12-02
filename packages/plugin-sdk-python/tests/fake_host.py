@@ -50,12 +50,20 @@ class FakeHost:
         self._next_id = 1
         self._buffer = b""
         self._cleaned = False
+        self.proc: subprocess.Popen[bytes] | None = None
 
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._server.bind(self.socket_path)
         self._server.listen(1)
         self._server.settimeout(10)
 
+        try:
+            self._spawn(backend_path)
+        except Exception:
+            self.abort()
+            raise
+
+    def _spawn(self, backend_path: str) -> None:
         env = os.environ.copy()
         env.update(
             {
@@ -122,6 +130,22 @@ class FakeHost:
             message["params"] = params
         self._send(message)
 
+    def wait_for(self, predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
+        """轮询等待条件成立；期间继续读取并应答插件的 host/* 请求。"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if predicate():
+                return True
+            self._conn.settimeout(0.05)
+            try:
+                message = self._read_message()
+            except (socket.timeout, TimeoutError):
+                continue
+            finally:
+                self._conn.settimeout(10)
+            self._handle_incoming(message)
+        return predicate()
+
     def wait_notification(
         self,
         predicate: Callable[[dict[str, Any]], bool],
@@ -148,24 +172,50 @@ class FakeHost:
     def close(self, *, send_shutdown: bool = True) -> int:
         """发送 shutdown 并等待子进程退出；返回退出码（可重复调用）。"""
         if self._cleaned:
-            return self.proc.returncode if self.proc.returncode is not None else 0
-        if send_shutdown and self.proc.poll() is None:
+            return self.proc.returncode if self.proc is not None and self.proc.returncode is not None else 0
+        if send_shutdown and self.proc is not None and self.proc.poll() is None:
             try:
                 self.notify("plugin/shutdown")
             except (OSError, RpcError):
                 pass
-        try:
-            code = self.proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            code = self.proc.wait(timeout=5)
+        # 等待退出期间继续应答插件发来的 host/*（例如 activate 的 host/log），
+        # 否则通知队列会被一个未应答的请求堵住，停机永远到不了
+        deadline = time.time() + 5
+        while self.proc is not None and self.proc.poll() is None and time.time() < deadline:
+            self._conn.settimeout(0.05)
+            try:
+                message = self._read_message()
+            except (socket.timeout, TimeoutError):
+                continue
+            except (ConnectionError, OSError):
+                break
+            finally:
+                self._conn.settimeout(10)
+            self._handle_incoming(message)
+        if self.proc is not None:
+            try:
+                # 连接已断但进程可能还在做退出清理：先给一小段宽限再强杀
+                code = self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                code = self.proc.wait(timeout=5)
+        else:
+            code = 0
+        self._cleanup()
+        return code
+
+    def wait_exit(self, timeout: float = 5.0) -> int:
+        """等待子进程自行退出（例如收到 SIGTERM），然后清理。"""
+        if self.proc is None:
+            return 0
+        code = self.proc.wait(timeout=timeout)
         self._cleanup()
         return code
 
     def disconnect(self) -> int:
         """模拟宿主崩溃：直接关连接，等待后端自行停机。"""
         if self._cleaned:
-            return self.proc.returncode if self.proc.returncode is not None else 0
+            return self.proc.returncode if self.proc is not None and self.proc.returncode is not None else 0
         try:
             self._conn.close()
         except OSError:
@@ -178,7 +228,7 @@ class FakeHost:
         """直接杀掉进程并清理（错误握手等场景）。"""
         if self._cleaned:
             return
-        if self.proc.poll() is None:
+        if self.proc is not None and self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait(timeout=5)
         self._cleanup()
@@ -187,7 +237,7 @@ class FakeHost:
         if self._cleaned:
             return
         self._cleaned = True
-        for stream in (self.proc.stdout, self.proc.stderr):
+        for stream in (self.proc.stdout, self.proc.stderr) if self.proc is not None else ():
             if stream is not None:
                 try:
                     stream.close()
@@ -226,10 +276,21 @@ class FakeHost:
             elif method == "host/config.set":
                 if isinstance(params, dict):
                     self.config[params.get("key")] = params.get("value")
+                result = True
             elif method in ("host/fs.watch", "host/fs.unwatch"):
                 result = True
             elif method == "host/notification.show":
                 result = True
+            elif method != "host/log":
+                # 与真实宿主一致：未知 host/* 以 JSON-RPC error 拒绝
+                self._send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "error": {"code": -32601, "message": f"宿主不支持 {method}"},
+                    }
+                )
+                return
             self._send({"jsonrpc": "2.0", "id": message["id"], "result": result})
             return
         if "method" in message:

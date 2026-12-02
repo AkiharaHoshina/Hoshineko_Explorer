@@ -1,5 +1,17 @@
 # 更新日志
 
+## v5.2.1010 — 插件第二轮评审加固（提交语义 / 快照取消 / Python RPC 与认证）
+
+- 版本号升至 `5.2.1010`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1010.AppImage` / `HoshinekoFM-5.2.1010-size.AppImage`。
+- **提交语义**：`commitStage()` 在 `rename` 成功后即视为已提交；此后 `list()` 抛错返回 `refresh`（并保留已安装目录），toast 通知失败不再影响安装结果。补了两个故障注入测试。
+- **zip 快照**：改为受控流式复制（1 MiB 块、真实字节限额、可取消），源文件用 `O_NOFOLLOW` 打开并基于句柄读取；取消发生在快照阶段也会清理临时目录。新增「取消发生在快照阶段」测试。
+- **Python RPC**：非阻塞 socket + `select`，请求 deadline 覆盖「等写锁 + 发送 + 等响应」；pending 在 `finally` 清理；响应 envelope/id/error 形状校验；拒绝 NaN/Infinity；响应编码失败时回固定错误；通知改为**单一 FIFO 线程**，业务请求限 64 并发。
+- **Python 认证/生命周期**：`connecting → initialized` 状态门禁（初始化前拒绝业务/事件、拒绝重复初始化、token/pluginId/协议版本严格校验）；SIGTERM/SIGINT 与 `plugin/shutdown` 共用停机路径；单键 `event/configChanged` 同步进 `ctx.config`。
+- **跨语言互操作**：新增 Node `RpcPeer` ↔ Python 后端的真实 UDS 测试（初始化、激活、echo、配置单键同步、shutdown/marker）；Python 假宿主补齐「未知 host 方法报错、config.set 返回 true」。
+- **错误分类**：缺失/非法 manifest 统一为 `manifest`，zlib 解压失败归为 `integrity`。
+- **测试**：Node 宿主 28 + 互操作 1、Python 19、SDK 36、CLI 10；e2e 129/131/132/133 全绿。
+
 ## v5.2.1009 — 插件 P0-D：Python 参考实现 + 跨语言 fixtures + 作者指南
 
 - 版本号升至 `5.2.1009`；AppImage 产物名变为
