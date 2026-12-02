@@ -1,5 +1,16 @@
 # 更新日志
 
+## v5.2.1000 — 插件体系 v1.5
+
+- 版本号升至 `5.2.1000`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1000.AppImage` / `HoshinekoFM-5.2.1000-size.AppImage`。
+
+- **原生后端**：`manifest.backend.kind` 新增 `native`，直接启动可执行文件（同一 UDS/JSON-RPC 协议、token、心跳与崩溃退避）；启动前校验可执行位。
+- **`event/fileChanged`**：后端可 `host/fs.watch` / `host/fs.unwatch`（需 `fs.read`，绝对路径 + realpath 校验，非递归）；文件变化推送给插件后端，再经 `plugin/ui.message` 到达插件 UI。
+- **UI↔后端直连**：插件可选监听 `HOSHINEKO_PLUGIN_UI_SOCKET`；preload `pluginsOpenDirect` 直接连入 UDS（首帧 token），`api.backend.openDirect()` 提供 `call/notify/onMessage/close`，不经过主进程 RPC 中继。
+- **zip 安装**：设置页新增「从 zip 安装」；`unzip -Z1` 校验条目，拒绝 zip-slip（绝对路径、`..`、反斜杠），支持 manifest 在根或单一顶层目录。
+- e2e 新增 131（原生后端、fileChanged→UI、UI 直连 echo/推送、zip 安装与 zip-slip 拒绝）。
+
 ## v5.1.1003 — 选择器初始加载竞态修复 / 设置页焦点滚动底部裁剪
 
 - 版本号升至 `5.1.1003`；AppImage 产物名变为

@@ -7,9 +7,10 @@
  * - 心跳、请求超时、崩溃退避重启；
  * - 配置读写经主进程（插件只能读写自己的 `plugins.<id>.*`）。
  *
- * 原生后端、zip 安装、插件市场属于 v1.5/v2，不在本模块。
+ * v1.5 起支持原生后端、zip 安装、host/fs.watch 与 UI 直连通道信息下发；
+ * 插件市场（索引/下载）仍属 v2。
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
@@ -48,6 +49,8 @@ export interface PluginHostOptions {
   stateFile: string;
   /** 语言（握手；取 settings.locale 的生效值） */
   locale: () => string;
+  /** 插件后端主动推给 UI 的消息（plugin/ui.message） */
+  onMessage?: (pluginId: string, payload: unknown) => void;
 }
 
 /** 单个插件的运行实例 */
@@ -59,12 +62,17 @@ interface PluginRuntime {
   child: ChildProcess | null;
   socketPath: string | null;
   token: string | null;
+  /** 插件自行监听的 UI 直连 socket（v1.5；插件可选实现） */
+  uiSocketPath: string | null;
+  uiToken: string | null;
   heartbeat: ReturnType<typeof setInterval> | null;
   restartTimer: ReturnType<typeof setTimeout> | null;
   /** 60s 窗口内的崩溃次数（退避上限 3） */
   crashTimes: number[];
   /** 主动停止中：不触发自动重启 */
   stopping: boolean;
+  /** host/fs.watch 的目录监听句柄 */
+  watchers: Map<string, fs.FSWatcher>;
 }
 
 /** 协议/API 版本（v1） */
@@ -143,10 +151,13 @@ export class PluginHost {
         child: null,
         socketPath: null,
         token: null,
+        uiSocketPath: null,
+        uiToken: null,
         heartbeat: null,
         restartTimer: null,
         crashTimes: [],
         stopping: false,
+        watchers: new Map(),
       };
       this.runtimes.set(id, runtime);
       if (runtime.info.enabled) this.startPlugin(id);
@@ -247,6 +258,45 @@ export class PluginHost {
     return info ?? { error: '安装后未能加载 manifest' };
   }
 
+  /**
+   * 从 zip 安装（v1.5）。解压到临时目录后复用目录安装：
+   * - 拒绝绝对路径/`..`/反斜杠条目（防 zip-slip）；
+   * - 解压后的符号链接由 installFromDirectory 的遍历拒绝；
+   * - 支持 manifest 在 zip 根或单一顶层目录内。
+   */
+  installFromArchive(zipPath: string): PluginInfo | { error: string } {
+    const abs = path.resolve(zipPath);
+    if (!abs.toLowerCase().endsWith('.zip')) return { error: '仅支持 .zip' };
+    let entries: string[];
+    try {
+      entries = execFileSync('unzip', ['-Z1', abs], { encoding: 'utf-8', maxBuffer: 4 * 1024 * 1024 })
+        .split('\n').filter(Boolean);
+    } catch (error) {
+      return { error: `读取 zip 失败：${(error as Error).message}` };
+    }
+    for (const entry of entries) {
+      if (entry.startsWith('/') || entry.includes('\\') || entry.split('/').includes('..')) {
+        return { error: `zip 包含不安全路径：${entry}` };
+      }
+    }
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-plugin-zip-'));
+    try {
+      execFileSync('unzip', ['-qq', abs, '-d', tmp], { stdio: 'ignore' });
+      let root = tmp;
+      if (!fs.existsSync(path.join(root, 'manifest.json'))) {
+        const dirs = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory());
+        if (dirs.length === 1 && fs.existsSync(path.join(root, dirs[0].name, 'manifest.json'))) {
+          root = path.join(root, dirs[0].name);
+        }
+      }
+      return this.installFromDirectory(root);
+    } catch (error) {
+      return { error: `解压失败：${(error as Error).message}` };
+    } finally {
+      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
   /** 卸载插件（删安装目录；数据目录按约定保留） */
   uninstall(id: string): { ok: true } | { ok: false; error: string } {
     const runtime = this.runtimes.get(id) ?? this.loadRuntime(id);
@@ -262,6 +312,16 @@ export class PluginHost {
     this.saveState();
     this.opts.onChange();
     return { ok: true };
+  }
+
+  /**
+   * UI 直连通道信息（v1.5）：插件后端可在 `HOSHINEKO_PLUGIN_UI_SOCKET`
+   * 上自行监听，preload 用返回的路径/token 直接建立 UDS；不经过宿主 RPC。
+   */
+  getDirectChannel(id: string): { path: string; token: string } | null {
+    const runtime = this.runtimes.get(id);
+    if (!runtime?.uiSocketPath || !runtime.uiToken) return null;
+    return { path: runtime.uiSocketPath, token: runtime.uiToken };
   }
 
   /** 插件目录（协议处理用） */
@@ -340,7 +400,11 @@ export class PluginHost {
     const socketPath = path.join(runtimeRoot, `${safeDirName(id)}-${randomBytes(4).toString('hex')}.sock`);
     runtime.socketPath = socketPath;
     runtime.token = randomBytes(32).toString('hex');
+    runtime.uiSocketPath = path.join(runtimeRoot, `${safeDirName(id)}-ui-${randomBytes(4).toString('hex')}.sock`);
+    runtime.uiToken = randomBytes(32).toString('hex');
     const token = runtime.token;
+    const uiSocketPath = runtime.uiSocketPath;
+    const uiToken = runtime.uiToken;
 
     const server = net.createServer((socket) => {
       if (runtime.peer) {
@@ -381,17 +445,31 @@ export class PluginHost {
 
     const dataDir = path.join(this.opts.dataDir, safeDirName(id));
     ensureDir(dataDir);
+    const isNative = backend.kind === 'native';
+    if (isNative) {
+      try {
+        fs.accessSync(entry, fs.constants.X_OK);
+      } catch {
+        runtime.info.status = 'crashed';
+        runtime.info.error = '原生后端不可执行（缺少 X_OK）';
+        this.teardownRuntime(runtime);
+        this.opts.onChange();
+        return;
+      }
+    }
     let child: ChildProcess;
     try {
-      child = spawn(process.execPath, [entry], {
+      child = spawn(isNative ? entry : process.execPath, isNative ? [] : [entry], {
         cwd: runtime.dir,
         env: {
           ...process.env,
-          ELECTRON_RUN_AS_NODE: '1',
+          ...(isNative ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
           HOSHINEKO_PLUGIN_TOKEN: token,
           HOSHINEKO_PLUGIN_ID: id,
           HOSHINEKO_PLUGIN_SOCKET: socketPath,
           HOSHINEKO_PLUGIN_DATA_DIR: dataDir,
+          HOSHINEKO_PLUGIN_UI_SOCKET: uiSocketPath,
+          HOSHINEKO_PLUGIN_UI_TOKEN: uiToken,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -466,12 +544,21 @@ export class PluginHost {
     }
     runtime.peer?.close();
     runtime.peer = null;
+    for (const watcher of runtime.watchers.values()) {
+      try { watcher.close(); } catch { /* ignore */ }
+    }
+    runtime.watchers.clear();
     runtime.socket?.close();
     runtime.socket = null;
     if (runtime.socketPath) {
       try { fs.rmSync(runtime.socketPath, { force: true }); } catch { /* ignore */ }
       runtime.socketPath = null;
     }
+    if (runtime.uiSocketPath) {
+      try { fs.rmSync(runtime.uiSocketPath, { force: true }); } catch { /* ignore */ }
+      runtime.uiSocketPath = null;
+    }
+    runtime.uiToken = null;
   }
 
   /** 完整 teardown（child 已退出后调用） */
@@ -516,6 +603,45 @@ export class PluginHost {
       const error = this.setConfig(id, key, p.value);
       if (error) throw new Error(error);
       return true;
+    }
+    case 'host/fs.watch': {
+      const rawPath = typeof p.path === 'string' ? p.path : '';
+      if (!rawPath || !path.isAbsolute(rawPath)) throw new Error('watch 路径必须是绝对路径');
+      const permissions = runtime.info.manifest.permissions;
+      if (!permissions.includes('fs.read') && !permissions.includes('fs.watch')) {
+        throw new Error('缺少 fs.read 权限');
+      }
+      let real: string;
+      try {
+        real = fs.realpathSync(rawPath);
+        if (!fs.statSync(real).isDirectory()) throw new Error('不是目录');
+      } catch (error) {
+        throw new Error(`无法监听：${(error as Error).message}`, { cause: error });
+      }
+      if (runtime.watchers.has(real)) return true;
+      const watcher = fs.watch(real, { persistent: false }, (eventType, filename) => {
+        runtime.peer?.notify('event/fileChanged', {
+          path: real,
+          filename: filename ? String(filename) : null,
+          eventType,
+        });
+      });
+      watcher.on('error', () => { runtime.watchers.delete(real); });
+      runtime.watchers.set(real, watcher);
+      return true;
+    }
+    case 'host/fs.unwatch': {
+      const rawPath = typeof p.path === 'string' ? p.path : '';
+      try {
+        const real = fs.realpathSync(rawPath);
+        runtime.watchers.get(real)?.close();
+        runtime.watchers.delete(real);
+      } catch { /* 已不存在 */ }
+      return true;
+    }
+    case 'plugin/ui.message': {
+      this.opts.onMessage?.(id, params);
+      return null;
     }
     case 'host/notification.show': {
       const message = typeof p.message === 'string' ? p.message : String(p.title ?? '');

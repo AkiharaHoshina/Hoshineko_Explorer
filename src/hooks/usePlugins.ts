@@ -13,6 +13,7 @@ export interface UsePluginsResult {
   reload: () => Promise<void>;
   setEnabled: (id: string, enabled: boolean) => Promise<void>;
   install: (dir: string) => Promise<{ ok: boolean; error?: string }>;
+  installZip: (zipPath: string) => Promise<{ ok: boolean; error?: string }>;
   uninstall: (id: string) => Promise<{ ok: boolean; error?: string }>;
   call: (id: string, method: string, params?: unknown) => Promise<PluginCallResult>;
   getConfig: (id: string, key: string) => Promise<PluginConfigResult>;
@@ -54,6 +55,18 @@ export function usePlugins(): UsePluginsResult {
   const install = useCallback(async (dir: string) => {
     try {
       const res = await window.electron?.pluginsInstall?.(dir);
+      await reload();
+      if (res && 'ok' in res && res.ok === false) return { ok: false, error: res.error };
+      if (res && 'error' in res) return { ok: false, error: (res as { error: string }).error };
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: (error as Error)?.message ?? String(error) };
+    }
+  }, [reload]);
+
+  const installZip = useCallback(async (zipPath: string) => {
+    try {
+      const res = await window.electron?.pluginsInstallZip?.(zipPath);
       await reload();
       if (res && 'ok' in res && res.ok === false) return { ok: false, error: res.error };
       if (res && 'error' in res) return { ok: false, error: (res as { error: string }).error };
@@ -106,5 +119,5 @@ export function usePlugins(): UsePluginsResult {
     }
   }, []);
 
-  return { plugins, loading, reload, setEnabled, install, uninstall, call, getConfig, setConfig };
+  return { plugins, loading, reload, setEnabled, install, installZip, uninstall, call, getConfig, setConfig };
 }

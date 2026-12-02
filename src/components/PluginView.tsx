@@ -41,6 +41,18 @@ export interface PluginUiApi {
   };
   backend: {
     call: (method: string, params?: unknown) => Promise<unknown>;
+    /** 订阅插件后端 `plugin/ui.message`（v1.5 事件通道） */
+    onMessage: (callback: (payload: unknown) => void) => () => void;
+    /**
+     * 打开 UI↔后端直连通道（v1.5）：UDS 直连插件进程，绕过主进程 RPC。
+     * 插件未实现 `HOSHINEKO_PLUGIN_UI_SOCKET` 时 reject。
+     */
+    openDirect: () => Promise<{
+      call: (method: string, params?: unknown) => Promise<unknown>;
+      notify: (method: string, params?: unknown) => void;
+      onMessage: (callback: (method: string, params: unknown) => void) => () => void;
+      close: () => void;
+    }>;
   };
   notify: (message: string) => void;
 }
@@ -180,6 +192,11 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
           const res = await window.electron?.pluginsCall?.(parsed.pluginId, method, params);
           if (!res || !res.ok) throw new Error(res && 'error' in res ? res.error : '插件后端不可用');
           return res.result;
+        },
+        onMessage: (callback) => window.electron?.onPluginUiMessage?.(parsed.pluginId, callback) ?? (() => {}),
+        openDirect: async () => {
+          if (!window.electron?.pluginsOpenDirect) throw new Error('直连通道不可用');
+          return window.electron.pluginsOpenDirect(parsed.pluginId);
         },
       },
       notify: (message) => showToast(message, 'info'),

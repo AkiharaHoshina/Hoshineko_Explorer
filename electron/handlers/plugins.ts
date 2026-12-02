@@ -41,9 +41,21 @@ export function registerPluginHandlers(host: PluginHost): void {
     return 'error' in result && result.error ? fail(result.error) : result;
   });
 
+  ipcMain.handle('plugins:install-zip', (_event, zipPath: unknown) => {
+    if (typeof zipPath !== 'string' || !zipPath) return fail('参数非法');
+    const result = host.installFromArchive(zipPath);
+    return 'error' in result && result.error ? fail(result.error) : result;
+  });
+
   ipcMain.handle('plugins:uninstall', (_event, id: unknown) => {
     if (typeof id !== 'string' || !id) return fail('参数非法');
     return host.uninstall(id);
+  });
+
+  ipcMain.handle('plugins:direct-channel', (_event, id: unknown) => {
+    if (typeof id !== 'string') return fail('参数非法');
+    const info = host.getDirectChannel(id);
+    return info ? { ok: true, ...info } : fail('插件未提供直连通道');
   });
 
   ipcMain.handle('plugins:config-get', (_event, id: unknown, key: unknown) => {

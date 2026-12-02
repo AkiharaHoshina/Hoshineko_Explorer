@@ -232,6 +232,7 @@ const ukUA = {
   "settings.cat_shortcut": 'Ярлики',
   "settings.cat_i18n": 'Мова',
   "settings.cat_defaults": 'Стандартні налаштування',
+  'settings.plugins_install_zip': 'Встановити з zip',
   'settings.plugins_install': 'Встановити плагін',
   'settings.plugins_uninstall': 'Видалити',
   'settings.plugins_install_failed': 'Помилка встановлення',

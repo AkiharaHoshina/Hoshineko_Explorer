@@ -235,6 +235,7 @@ const ruUA = {
   "settings.cat_shortcut": 'Ярлыки',
   "settings.cat_i18n": 'Язык',
   "settings.cat_defaults": 'Настройки по умолчанию',
+  'settings.plugins_install_zip': 'Установить из zip',
   'settings.plugins_install': 'Установить плагин',
   'settings.plugins_uninstall': 'Удалить',
   'settings.plugins_install_failed': 'Ошибка установки',

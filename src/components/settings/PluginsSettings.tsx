@@ -29,7 +29,7 @@ const STATUS_KEY: Record<string, string> = {
 };
 
 export const PluginsSettings: React.FC<PluginsSettingsProps> = ({ onNavigate }) => {
-  const { plugins, setEnabled, install, uninstall, call, getConfig, setConfig } = usePlugins();
+  const { plugins, setEnabled, install, installZip, uninstall, call, getConfig, setConfig } = usePlugins();
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   useLocale(); // 语言切换时重渲染标签
@@ -89,6 +89,20 @@ export const PluginsSettings: React.FC<PluginsSettingsProps> = ({ onNavigate }) 
           }}
         >
           {t('settings.plugins_install')}
+        </Button>
+        <Button
+          variant="text"
+          onClick={() => {
+            void (async () => {
+              const picked = await window.electron.openPicker({ mode: 'file' });
+              const zipPath = picked?.[0];
+              if (!zipPath) return;
+              const res = await installZip(zipPath);
+              if (!res.ok) showToast(`${t('settings.plugins_install_failed')}: ${res.error ?? ''}`, 'error');
+            })();
+          }}
+        >
+          {t('settings.plugins_install_zip')}
         </Button>
       </SettingsRow>
       {plugins.length === 0 ? (

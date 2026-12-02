@@ -45,7 +45,7 @@ export interface PluginSidebarContribution {
 
 /** 插件后端声明 */
 export interface PluginBackendContribution {
-  kind: 'js';
+  kind: 'js' | 'native';
   entry: string;
   autoRestart?: boolean;
 }
@@ -117,10 +117,10 @@ export function parsePluginManifest(raw: unknown): ManifestResult {
   if (backendRaw && typeof backendRaw === 'object' && !Array.isArray(backendRaw)) {
     const b = backendRaw as Record<string, unknown>;
     const entry = typeof b.entry === 'string' ? safeRelativeEntry(b.entry) : null;
-    if (b.kind === 'js' && entry) {
-      backend = { kind: 'js', entry, autoRestart: b.autoRestart !== false };
+    if ((b.kind === 'js' || b.kind === 'native') && entry) {
+      backend = { kind: b.kind, entry, autoRestart: b.autoRestart !== false };
     } else if (b.kind !== undefined) {
-      return { ok: false, error: 'manifest.backend 仅支持 kind=js 且 entry 合法' };
+      return { ok: false, error: 'manifest.backend 仅支持 kind=js|native 且 entry 合法' };
     }
   }
 

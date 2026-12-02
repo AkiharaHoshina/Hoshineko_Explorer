@@ -193,6 +193,7 @@ const zhHK = {
   "settings.cat_shortcut": '捷徑',
   "settings.cat_i18n": '語言',
   "settings.cat_defaults": '預設設定',
+  'settings.plugins_install_zip': '從 zip 安裝',
   'settings.plugins_install': '安裝外掛',
   'settings.plugins_uninstall': '解除安裝',
   'settings.plugins_install_failed': '安裝失敗',

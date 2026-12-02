@@ -193,6 +193,7 @@ const jaJP = {
   "settings.cat_shortcut": 'ショートカット',
   "settings.cat_i18n": '言語',
   "settings.cat_defaults": 'デフォルト設定',
+  'settings.plugins_install_zip': 'zip からインストール',
   'settings.plugins_install': 'プラグインをインストール',
   'settings.plugins_uninstall': 'アンインストール',
   'settings.plugins_install_failed': 'インストール失敗',

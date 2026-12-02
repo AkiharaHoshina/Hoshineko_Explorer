@@ -524,6 +524,11 @@ const pluginHost = new PluginHost({
     const loc = configStore.get('settings.locale');
     return typeof loc === 'string' && loc !== 'auto' ? loc : app.getLocale();
   },
+  onMessage: (pluginId, payload) => {
+    for (const win of getWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('plugin:ui-message', pluginId, payload);
+    }
+  },
 });
 
 // ── 服务模式的配置监听（v0 步 6a）──────────────────────────────────────────

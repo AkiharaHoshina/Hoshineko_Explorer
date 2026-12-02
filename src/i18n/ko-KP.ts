@@ -194,6 +194,7 @@ const koKP = {
   "settings.cat_shortcut": '바로가기',
   "settings.cat_i18n": '언어',
   "settings.cat_defaults": '기본 설정',
+  'settings.plugins_install_zip': 'zip에서 설치',
   'settings.plugins_install': '플러그인 설치',
   'settings.plugins_uninstall': '제거',
   'settings.plugins_install_failed': '설치 실패',

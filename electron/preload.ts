@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import { connect } from 'node:net';
 import type { ConfigChange, ConfigDiagnostics, ConfigSetResult, ConfigSnapshot } from './configStore';
 
 /** 对象写成功广播载荷（review 25 ④；与 src/types/electron.d.ts 的 ObjectWriteEvent 同构） */
@@ -11,6 +12,106 @@ interface ObjectWriteEventPayload {
   pid?: number;
   pids?: number[];
   nice?: number;
+}
+
+/** 插件直连通道的帧上限（与宿主 RPC 一致） */
+const DIRECT_FRAME_MAX = 4 * 1024 * 1024;
+
+/** `pluginsOpenDirect` 返回给插件 UI 的直连通道（函数经 contextBridge 代理） */
+export interface PluginDirectChannel {
+  /** 发请求并等待插件后端响应 */
+  call: (method: string, params?: unknown) => Promise<unknown>;
+  /** 单向通知（不等待响应） */
+  notify: (method: string, params?: unknown) => void;
+  /** 订阅插件后端主动推送的方法（如 `ui/event`） */
+  onMessage: (callback: (method: string, params: unknown) => void) => () => void;
+  /** 关闭 socket；之后的调用会 reject */
+  close: () => void;
+}
+
+function encodeDirectFrame(value: unknown): Buffer {
+  const body = Buffer.from(JSON.stringify(value));
+  const head = Buffer.alloc(4);
+  head.writeUInt32BE(body.length, 0);
+  return Buffer.concat([head, body]);
+}
+
+/**
+ * 连接插件后端自行监听的 UI socket（v1.5 UI↔后端直连）。
+ *
+ * 通道不经过主进程 JSON-RPC 中继：preload 用 `node:net` 直接连插件的
+ * `HOSHINEKO_PLUGIN_UI_SOCKET`，首帧 `ui/initialize` 携带宿主下发的 token。
+ * 插件未实现该 socket 时连接失败，调用方回落到 `pluginsCall`。
+ */
+function openDirectChannel(info: { path: string; token: string; pluginId: string }, retries = 10): Promise<PluginDirectChannel> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let buf = Buffer.alloc(0);
+    let nextId = 1;
+    const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+    const listeners = new Set<(method: string, params: unknown) => void>();
+    const socket = connect(info.path);
+    const failAll = (error: Error) => {
+      for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(error); }
+      pending.clear();
+    };
+    const send = (value: unknown) => {
+      if (socket.destroyed) throw new Error('直连通道已关闭');
+      socket.write(encodeDirectFrame(value));
+    };
+    const request = (method: string, params?: unknown): Promise<unknown> => {
+      const id = nextId++;
+      return new Promise((res, rej) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          rej(new Error(`直连调用超时：${method}`));
+        }, 10_000);
+        pending.set(id, { resolve: res, reject: rej, timer });
+        try { send({ jsonrpc: '2.0', id, method, params }); } catch (error) { clearTimeout(timer); pending.delete(id); rej(error as Error); }
+      });
+    };
+    const channel: PluginDirectChannel = {
+      call: (method, params) => request(method, params),
+      notify: (method, params) => send({ jsonrpc: '2.0', method, params }),
+      onMessage: (callback) => { listeners.add(callback); return () => listeners.delete(callback); },
+      close: () => socket.destroy(),
+    };
+    const retryOrReject = (error: Error) => {
+      if (settled) return;
+      socket.destroy();
+      if (retries > 0) { setTimeout(() => { openDirectChannel(info, retries - 1).then(resolve, reject); }, 100); return; }
+      reject(new Error(`无法连接插件 UI 直连通道（${info.pluginId}）：${error.message}`));
+    };
+    socket.on('connect', () => {
+      request('ui/initialize', { token: info.token, pluginId: info.pluginId }).then(() => {
+        settled = true;
+        resolve(channel);
+      }, retryOrReject);
+    });
+    socket.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 4) {
+        const len = buf.readUInt32BE(0);
+        if (len > DIRECT_FRAME_MAX) { socket.destroy(); failAll(new Error('直连帧过大')); return; }
+        if (buf.length < 4 + len) break;
+        const text = buf.subarray(4, 4 + len).toString();
+        buf = buf.subarray(4 + len);
+        let message: { id?: number; result?: unknown; error?: { message?: string }; method?: string; params?: unknown };
+        try { message = JSON.parse(text); } catch { continue; }
+        if (typeof message.id === 'number' && pending.has(message.id)) {
+          const entry = pending.get(message.id)!;
+          pending.delete(message.id);
+          clearTimeout(entry.timer);
+          if (message.error) entry.reject(new Error(message.error.message ?? '直连调用失败'));
+          else entry.resolve(message.result);
+        } else if (message.method) {
+          for (const listener of listeners) listener(message.method, message.params);
+        }
+      }
+    });
+    socket.on('error', (error) => { if (!settled) retryOrReject(error); else failAll(error); });
+    socket.on('close', () => { if (settled) failAll(new Error('直连通道已关闭')); });
+  });
 }
 
 /**
@@ -124,9 +225,22 @@ contextBridge.exposeInMainWorld('electron', {
   pluginsSetEnabled: (id: string, enabled: boolean) => ipcRenderer.invoke('plugins:set-enabled', id, enabled),
   pluginsCall: (id: string, method: string, params?: unknown) => ipcRenderer.invoke('plugins:call', id, method, params),
   pluginsInstall: (dir: string) => ipcRenderer.invoke('plugins:install', dir),
+  pluginsInstallZip: (zipPath: string) => ipcRenderer.invoke('plugins:install-zip', zipPath),
   pluginsUninstall: (id: string) => ipcRenderer.invoke('plugins:uninstall', id),
   pluginsConfigGet: (id: string, key: string) => ipcRenderer.invoke('plugins:config-get', id, key),
   pluginsConfigSet: (id: string, key: string, value: unknown) => ipcRenderer.invoke('plugins:config-set', id, key, value),
+  pluginsOpenDirect: async (id: string): Promise<PluginDirectChannel> => {
+    const info = await ipcRenderer.invoke('plugins:direct-channel', id) as { ok?: boolean; path?: string; token?: string; error?: string };
+    if (!info.ok || !info.path || !info.token) throw new Error(info.error ?? '插件未提供直连通道');
+    return openDirectChannel({ path: info.path, token: info.token, pluginId: id });
+  },
+  onPluginUiMessage: (pluginId: string, callback: (payload: unknown) => void) => {
+    const handler = (_: Electron.IpcRendererEvent, id: string, payload: unknown) => {
+      if (id === pluginId) callback(payload);
+    };
+    ipcRenderer.on('plugin:ui-message', handler);
+    return () => ipcRenderer.removeListener('plugin:ui-message', handler);
+  },
   onPluginsChanged: (callback: (list: unknown[]) => void) => {
     const handler = (_: Electron.IpcRendererEvent, list: unknown[]) => callback(list);
     ipcRenderer.on('plugins:changed', handler);

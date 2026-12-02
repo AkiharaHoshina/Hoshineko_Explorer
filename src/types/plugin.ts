@@ -38,7 +38,7 @@ export interface PluginManifest {
   version: string;
   apiVersion: string;
   engines?: { hoshineko?: string };
-  backend?: { kind: 'js'; entry: string; autoRestart?: boolean };
+  backend?: { kind: 'js' | 'native'; entry: string; autoRestart?: boolean };
   contributes: {
     views: PluginViewContribution[];
     commands: PluginCommandContribution[];
