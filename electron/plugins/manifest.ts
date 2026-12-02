@@ -7,6 +7,7 @@
  * 设计文档：`docs/插件体系可行性报告.md` §三。
  */
 import * as path from 'node:path';
+import { KNOWN_ICONS } from './iconAllowlist';
 
 /** 插件设置项（`contributes.settings`） */
 export interface PluginSettingContribution {
@@ -199,4 +200,189 @@ export function parsePluginManifest(raw: unknown): ManifestResult {
       permissions,
     },
   };
+}
+
+/**
+ * 安装期严格校验（P0-C）：坏贡献点**不再静默丢弃**。
+ *
+ * `parsePluginManifest` 为了让目录扫描/旧插件继续可用，会丢弃数组里的坏条目；
+ * 安装（目录或 zip）则要求整份 manifest 结构完整：贡献点 id 唯一、图标/入口格式合法、
+ * 侧边栏引用的视图存在。返回空数组表示通过，否则是面向用户的错误列表。
+ *
+ * @param raw - 原始 manifest JSON（未裁剪）。
+ * @returns 错误列表（可能为空）。
+ */
+export function validateManifestStrict(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return ['manifest 必须是对象'];
+  const errors: string[] = [];
+  const m = raw as Record<string, unknown>;
+
+  // 基础字段仍由 parsePluginManifest 校验；这里再报一次便于定位
+  for (const key of ['id', 'name', 'version', 'apiVersion'] as const) {
+    if (!asString(m[key])) errors.push(`manifest.${key} 缺失或不是非空字符串`);
+  }
+
+  const backendRaw = m.backend;
+  if (backendRaw !== undefined) {
+    if (!backendRaw || typeof backendRaw !== 'object' || Array.isArray(backendRaw)) {
+      errors.push('manifest.backend 必须是对象');
+    } else {
+      const b = backendRaw as Record<string, unknown>;
+      if (b.kind !== 'js' && b.kind !== 'native') errors.push('manifest.backend.kind 只支持 js / native');
+      if (typeof b.entry !== 'string' || !safeRelativeEntry(b.entry)) {
+        errors.push('manifest.backend.entry 必须是插件目录内的相对路径');
+      }
+      if (b.autoRestart !== undefined && typeof b.autoRestart !== 'boolean') {
+        errors.push('manifest.backend.autoRestart 必须是布尔值');
+      }
+    }
+  }
+
+  const supportsRaw = m.contributes;
+  if (supportsRaw !== undefined && (typeof supportsRaw !== 'object' || Array.isArray(supportsRaw))) {
+    return [...errors, 'manifest.contributes 必须是对象'];
+  }
+  const c = (supportsRaw ?? {}) as Record<string, unknown>;
+
+  /** 读取数组字段；不是数组时记一条错误并返回空数组 */
+  const readArray = (key: string): unknown[] => {
+    const value = c[key];
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) {
+      errors.push(`contributes.${key} 必须是数组`);
+      return [];
+    }
+    return value;
+  };
+
+  const views = readArray('views');
+  const viewIds: string[] = [];
+  views.forEach((item, index) => {
+    const where = `contributes.views[${index}]`;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      errors.push(`${where} 必须是对象`);
+      return;
+    }
+    const v = item as Record<string, unknown>;
+    const id = asString(v.id);
+    if (!id || !ITEM_ID_RE.test(id)) errors.push(`${where}.id 非法`);
+    else {
+      if (viewIds.includes(id)) errors.push(`${where}.id 重复：${id}`);
+      viewIds.push(id);
+    }
+    if (!asString(v.title)) errors.push(`${where}.title 缺失`);
+    if (typeof v.entry !== 'string' || !safeRelativeEntry(v.entry)) {
+      errors.push(`${where}.entry 必须是插件目录内的相对路径`);
+    }
+    if (v.icon !== undefined && (typeof v.icon !== 'string' || !ICON_RE.test(v.icon))) {
+      errors.push(`${where}.icon 不是合法图标名`);
+    }
+  });
+
+  const commands = readArray('commands');
+  const commandIds: string[] = [];
+  commands.forEach((item, index) => {
+    const where = `contributes.commands[${index}]`;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      errors.push(`${where} 必须是对象`);
+      return;
+    }
+    const cmd = item as Record<string, unknown>;
+    const id = asString(cmd.id);
+    if (!id || !ITEM_ID_RE.test(id)) errors.push(`${where}.id 非法`);
+    else {
+      if (commandIds.includes(id)) errors.push(`${where}.id 重复：${id}`);
+      commandIds.push(id);
+    }
+    if (!asString(cmd.title)) errors.push(`${where}.title 缺失`);
+    if (cmd.icon !== undefined && (typeof cmd.icon !== 'string' || !ICON_RE.test(cmd.icon))) {
+      errors.push(`${where}.icon 不是合法图标名`);
+    }
+  });
+
+  const sidebar = readArray('sidebar');
+  sidebar.forEach((item, index) => {
+    const where = `contributes.sidebar[${index}]`;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      errors.push(`${where} 必须是对象`);
+      return;
+    }
+    const s = item as Record<string, unknown>;
+    const view = asString(s.view);
+    if (!view || !viewIds.includes(view)) errors.push(`${where}.view 必须引用已声明的视图`);
+    if (!asString(s.title)) errors.push(`${where}.title 缺失`);
+    if (s.icon !== undefined && (typeof s.icon !== 'string' || !ICON_RE.test(s.icon))) {
+      errors.push(`${where}.icon 不是合法图标名`);
+    }
+    if (s.order !== undefined && (typeof s.order !== 'number' || !Number.isFinite(s.order))) {
+      errors.push(`${where}.order 必须是有限数字`);
+    }
+  });
+
+  const settings = readArray('settings');
+  const settingIds: string[] = [];
+  settings.forEach((item, index) => {
+    const where = `contributes.settings[${index}]`;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      errors.push(`${where} 必须是对象`);
+      return;
+    }
+    const st = item as Record<string, unknown>;
+    const id = asString(st.id);
+    if (!id || !ITEM_ID_RE.test(id)) errors.push(`${where}.id 非法`);
+    else {
+      if (settingIds.includes(id)) errors.push(`${where}.id 重复：${id}`);
+      settingIds.push(id);
+    }
+    if (!asString(st.title)) errors.push(`${where}.title 缺失`);
+    const type = st.type;
+    if (type !== 'boolean' && type !== 'string' && type !== 'number') {
+      errors.push(`${where}.type 只支持 boolean / string / number`);
+      return;
+    }
+    const def = st.default;
+    const defaultOk = type === 'boolean' ? typeof def === 'boolean'
+      : type === 'number' ? (typeof def === 'number' && Number.isFinite(def))
+        : typeof def === 'string';
+    if (!defaultOk) errors.push(`${where}.default 与 type 不匹配`);
+    if (st.description !== undefined && typeof st.description !== 'string') {
+      errors.push(`${where}.description 必须是字符串`);
+    }
+  });
+
+  if (m.permissions !== undefined) {
+    if (!Array.isArray(m.permissions)) errors.push('manifest.permissions 必须是数组');
+    else if (m.permissions.some((p) => typeof p !== 'string')) {
+      errors.push('manifest.permissions 只能包含字符串');
+    }
+  }
+
+  if (m.engines !== undefined) {
+    if (!m.engines || typeof m.engines !== 'object' || Array.isArray(m.engines)) {
+      errors.push('manifest.engines 必须是对象');
+    } else {
+      const engines = m.engines as Record<string, unknown>;
+      if (engines.hoshineko !== undefined && typeof engines.hoshineko !== 'string') {
+        errors.push('manifest.engines.hoshineko 必须是字符串');
+      }
+    }
+  }
+
+  return errors;
+}
+
+/**
+ * 收集 manifest 里不在宿主图标子集候选表中的图标名（安装提示用）。
+ *
+ * @param manifest - 已校验的 manifest。
+ * @returns 去重后的未知图标名。
+ */
+export function unknownManifestIcons(manifest: PluginManifest): string[] {
+  const names = new Set<string>();
+  for (const view of manifest.contributes.views) names.add(view.icon);
+  for (const item of manifest.contributes.sidebar) names.add(item.icon);
+  for (const command of manifest.contributes.commands) {
+    if (command.icon) names.add(command.icon);
+  }
+  return [...names].filter((name) => !KNOWN_ICONS.has(name));
 }

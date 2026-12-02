@@ -225,7 +225,16 @@ contextBridge.exposeInMainWorld('electron', {
   pluginsSetEnabled: (id: string, enabled: boolean) => ipcRenderer.invoke('plugins:set-enabled', id, enabled),
   pluginsCall: (id: string, method: string, params?: unknown) => ipcRenderer.invoke('plugins:call', id, method, params),
   pluginsInstall: (dir: string) => ipcRenderer.invoke('plugins:install', dir),
-  pluginsInstallZip: (zipPath: string) => ipcRenderer.invoke('plugins:install-zip', zipPath),
+  /**
+   * 严格 zip 安装（P0-C）。
+   *
+   * @param zipPath - 归档路径。
+   * @param requestId - 可选取消标识（配合 `pluginsInstallCancel`）。
+   */
+  pluginsInstallZip: (zipPath: string, requestId?: string) =>
+    ipcRenderer.invoke('plugins:install-zip', zipPath, requestId),
+  /** 取消进行中的 zip 安装（requestId 需与安装时一致） */
+  pluginsInstallCancel: (requestId: string) => ipcRenderer.invoke('plugins:install-cancel', requestId),
   pluginsUninstall: (id: string) => ipcRenderer.invoke('plugins:uninstall', id),
   pluginsConfigGet: (id: string, key: string) => ipcRenderer.invoke('plugins:config-get', id, key),
   pluginsConfigSet: (id: string, key: string, value: unknown) => ipcRenderer.invoke('plugins:config-set', id, key, value),

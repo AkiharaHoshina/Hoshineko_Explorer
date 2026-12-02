@@ -13,7 +13,9 @@ export interface UsePluginsResult {
   reload: () => Promise<void>;
   setEnabled: (id: string, enabled: boolean) => Promise<void>;
   install: (dir: string) => Promise<{ ok: boolean; error?: string }>;
-  installZip: (zipPath: string) => Promise<{ ok: boolean; error?: string }>;
+  installZip: (zipPath: string, requestId?: string) => Promise<{ ok: boolean; error?: string }>;
+  /** 取消进行中的 zip 安装（P0-C；requestId 与 installZip 时一致） */
+  cancelInstallZip: (requestId: string) => Promise<void>;
   uninstall: (id: string) => Promise<{ ok: boolean; error?: string }>;
   call: (id: string, method: string, params?: unknown) => Promise<PluginCallResult>;
   getConfig: (id: string, key: string) => Promise<PluginConfigResult>;
@@ -64,9 +66,9 @@ export function usePlugins(): UsePluginsResult {
     }
   }, [reload]);
 
-  const installZip = useCallback(async (zipPath: string) => {
+  const installZip = useCallback(async (zipPath: string, requestId?: string) => {
     try {
-      const res = await window.electron?.pluginsInstallZip?.(zipPath);
+      const res = await window.electron?.pluginsInstallZip?.(zipPath, requestId);
       await reload();
       if (res && 'ok' in res && res.ok === false) return { ok: false, error: res.error };
       if (res && 'error' in res) return { ok: false, error: (res as { error: string }).error };
@@ -75,6 +77,14 @@ export function usePlugins(): UsePluginsResult {
       return { ok: false, error: (error as Error)?.message ?? String(error) };
     }
   }, [reload]);
+
+  const cancelInstallZip = useCallback(async (requestId: string) => {
+    try {
+      await window.electron?.pluginsInstallCancel?.(requestId);
+    } catch {
+      /* 安装已经结束时忽略 */
+    }
+  }, []);
 
   const uninstall = useCallback(async (id: string) => {
     try {
@@ -119,5 +129,5 @@ export function usePlugins(): UsePluginsResult {
     }
   }, []);
 
-  return { plugins, loading, reload, setEnabled, install, installZip, uninstall, call, getConfig, setConfig };
+  return { plugins, loading, reload, setEnabled, install, installZip, cancelInstallZip, uninstall, call, getConfig, setConfig };
 }

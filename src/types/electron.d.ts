@@ -309,8 +309,10 @@ export interface IElectronAPI {
     pluginsCall: (id: string, method: string, params?: unknown) => Promise<PluginCallResult>;
     /** 从目录安装插件（v1 手动安装；zip 属 v1.5） */
     pluginsInstall: (dir: string) => Promise<PluginInfo | { ok: false; error: string }>;
-    /** 从 zip 安装插件（v1.5；解压到临时目录后走目录安装） */
-    pluginsInstallZip: (zipPath: string) => Promise<PluginInfo | { ok: false; error: string }>;
+    /** 从 zip 安装插件（P0-C 严格校验；可传 requestId 配合取消） */
+    pluginsInstallZip: (zipPath: string, requestId?: string) => Promise<PluginInfo | { ok: false; error: string }>;
+    /** 取消进行中的 zip 安装（requestId 与安装时一致） */
+    pluginsInstallCancel: (requestId: string) => Promise<{ ok: true } | { ok: false; error: string }>;
     /**
      * 打开插件 UI 直连通道（v1.5）：preload 经 UDS 直连插件后端自行监听的
      * `HOSHINEKO_PLUGIN_UI_SOCKET`，不经过主进程 RPC 中继。插件未实现时 reject。

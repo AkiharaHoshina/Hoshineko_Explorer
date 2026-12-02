@@ -194,7 +194,7 @@ function writePlugin(root, id, { native = false, watch = false, ui = false } = {
     const badZip = path.join(srcRoot, 'evil.zip');
     execFileSync('python3', ['-c', `import zipfile; z=zipfile.ZipFile(${JSON.stringify(badZip)}, 'w'); z.writestr('../evil.txt', 'x'); z.close()`]);
     const bad = (await h.js(win, `window.electron.pluginsInstallZip(${JSON.stringify(badZip)})`)).value;
-    h.assert.ok(bad && bad.ok === false && /不安全路径/.test(bad.error ?? ''), `zip-slip 应被拒绝（实际 ${JSON.stringify(bad)}）`);
+    h.assert.ok(bad && bad.ok === false && /不安全路径|越界路径段/.test(bad.error ?? ''), `zip-slip 应被拒绝（实际 ${JSON.stringify(bad)}）`);
   });
 
   h.finish();

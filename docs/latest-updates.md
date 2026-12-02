@@ -1,5 +1,19 @@
 # 更新日志
 
+## v5.2.1005 — 插件 P0-C：严格 zip 安装（限额 / 路径 / 哈希 / 原子提升）
+
+- 版本号升至 `5.2.1005`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1005.AppImage` / `HoshinekoFM-5.2.1005-size.AppImage`。
+
+- **自研 zip 解析（新 `electron/plugins/archive.ts`）**：直接读中央目录，**写盘前**校验条目路径/类型/大小/数量；不再用 `unzip -Z1` + `unzip -d`（旧流程会在解压后才查链接）。只支持 store/deflate；明确拒绝 zip64、加密、分卷、符号链接、特殊文件、setuid/setgid、`..`/绝对路径/反斜杠/控制字符/重复规范化路径/文件与目录同名。
+- **限额落地**（设计文档 §7.3）：压缩包 50 MiB、解压总量 200 MiB、单文件 100 MiB、条目 10000、路径深度 32、manifest 256 KiB、总超时 120 秒；解压按**实际写出字节**统计（声明值不可信），边写边算 CRC32 与 SHA-256。
+- **integrity.json**：校验算法/路径/大小/哈希/权限与文件集合（拒绝未列出文件与缺失文件，自身不参与）；缺失时只提示「旧包未校验哈希」，不阻断旧包安装。
+- **入口与权限**：manifest 引用的后端/视图入口必须存在；权限归一为普通文件 `0644`、仅声明过的 native 入口 `0755`；native 入口缺失执行位会被补上。
+- **安装期严格 manifest**：贡献点 id 唯一、图标/入口格式合法、侧边栏引用有效；坏条目不再静默裁剪（目录与 zip 安装一致）。未知图标只告警（附宿主图标子集候选表，`scripts/subset-icons.py` 生成 `electron/plugins/iconAllowlist.ts`）。
+- **原子提升**：先解压/复制到插件目录下的 `.staging-*`（`list()` 跳过点目录），全部校验通过后 `rename`；失败/取消删除 staging，超 1 小时的残留会在下次安装时清理。目录安装也改为同一套 staging + 校验（此前直接 `cpSync` 到正式目录）。
+- **可取消**：安装链路全程 `AbortSignal`；新增 IPC `plugins:install-cancel` 与 preload `pluginsInstallCancel`，插件页 zip 安装期间按钮变为「取消安装」。
+- **测试**：新增 `scripts/tests/plugin-archive.test.mjs`（13 例，`pnpm run test:plugins-host`，随 `test:plugins` 执行）与 e2e 133（正常/legacy/符号链接/坏哈希/缺入口/native 执行位/重复安装/取消通道）；e2e 129/131/132 回归通过。
+
 ## v5.2.1004 — 插件 P0-B 评审加固（SDK 生命周期 / CLI 输出安全 / UI 预设）
 
 - 版本号升至 `5.2.1004`；AppImage 产物名变为

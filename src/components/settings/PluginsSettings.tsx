@@ -30,9 +30,11 @@ const STATUS_KEY: Record<string, string> = {
 };
 
 export const PluginsSettings: React.FC<PluginsSettingsProps> = ({ onNavigate }) => {
-  const { plugins, setEnabled, install, installZip, uninstall, call, getConfig, setConfig } = usePlugins();
+  const { plugins, setEnabled, install, installZip, cancelInstallZip, uninstall, call, getConfig, setConfig } = usePlugins();
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState<Record<string, boolean>>({});
+  /** 进行中的 zip 安装（保存 requestId 供取消） */
+  const [installingZip, setInstallingZip] = useState<string | null>(null);
   useLocale(); // 语言切换时重渲染标签
 
   // 拉取所有插件的设置值（缺省由主进程回落 manifest 默认值）
@@ -91,20 +93,36 @@ export const PluginsSettings: React.FC<PluginsSettingsProps> = ({ onNavigate }) 
         >
           {t('settings.plugins_install')}
         </Button>
-        <Button
-          variant="text"
-          onClick={() => {
-            void (async () => {
-              const picked = await window.electron.openPicker({ mode: 'file' });
-              const zipPath = picked?.[0];
-              if (!zipPath) return;
-              const res = await installZip(zipPath);
-              if (!res.ok) showToast(`${t('settings.plugins_install_failed')}: ${res.error ?? ''}`, 'error');
-            })();
-          }}
-        >
-          {t('settings.plugins_install_zip')}
-        </Button>
+        {installingZip ? (
+          <Button
+            variant="text"
+            onClick={() => { void cancelInstallZip(installingZip); }}
+          >
+            {t('settings.plugins_install_cancel')}
+          </Button>
+        ) : (
+          <Button
+            variant="text"
+            onClick={() => {
+              void (async () => {
+                const picked = await window.electron.openPicker({ mode: 'file' });
+                const zipPath = picked?.[0];
+                if (!zipPath) return;
+                // 每次安装一个 requestId：安装期间按钮变成「取消安装」
+                const requestId = crypto.randomUUID();
+                setInstallingZip(requestId);
+                try {
+                  const res = await installZip(zipPath, requestId);
+                  if (!res.ok) showToast(`${t('settings.plugins_install_failed')}: ${res.error ?? ''}`, 'error');
+                } finally {
+                  setInstallingZip(null);
+                }
+              })();
+            }}
+          >
+            {t('settings.plugins_install_zip')}
+          </Button>
+        )}
       </SettingsRow>
       {plugins.length === 0 ? (
         <SettingsRow icon="extension" label={t('settings.plugins_empty')} sub={t('settings.plugins_empty_sub')} />

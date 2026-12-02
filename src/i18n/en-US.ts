@@ -205,6 +205,7 @@ const enUS = {
   "settings.cat_i18n": 'Language',
   "settings.cat_defaults": 'Defaults',
   'settings.plugins_install_zip': 'Install from zip',
+  'settings.plugins_install_cancel': 'Cancel install',
   'settings.plugins_install': 'Install plugin',
   'settings.plugins_uninstall': 'Uninstall',
   'settings.plugins_install_failed': 'Install failed',

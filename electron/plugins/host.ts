@@ -10,7 +10,7 @@
  * v1.5 起支持原生后端、zip 安装、host/fs.watch 与 UI 直连通道信息下发；
  * 插件市场（索引/下载）仍属 v2。
  */
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
@@ -19,6 +19,13 @@ import * as path from 'node:path';
 import { RpcPeer } from './rpc';
 import { parsePluginManifest, type PluginManifest } from './manifest';
 import { checkCompatibility, type CompatibilityResult } from './compat';
+import { ArchiveError } from './archive';
+import {
+  finalizeStagedTree,
+  loadStagedManifest,
+  prepareArchiveToStage,
+  scanPluginTree,
+} from './install';
 
 /** 运行时状态 */
 export type PluginRuntimeStatus = 'stopped' | 'starting' | 'running' | 'crashed' | 'ui-only' | 'incompatible';
@@ -78,6 +85,11 @@ interface PluginRuntime {
   watchers: Map<string, fs.FSWatcher>;
 }
 
+/** 安装 staging 目录前缀：`.` 开头，`list()` 会跳过，不会被当成插件 */
+const STAGING_PREFIX = '.staging-';
+/** staging 残留的清理阈值（1 小时） */
+const STAGING_MAX_AGE_MS = 60 * 60 * 1000;
+
 /** 协议/API 版本（v1） */
 export const PLUGIN_PROTOCOL_VERSION = 1;
 export const PLUGIN_API_VERSION = '1.0.0';
@@ -92,6 +104,12 @@ function readJson(file: string): unknown {
 
 function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+}
+
+/** 安装错误 → 面向用户的消息（归档错误直接展示，其它补上下文） */
+function installErrorMessage(error: unknown): string {
+  if (error instanceof ArchiveError) return error.message;
+  return `安装失败：${(error as Error)?.message ?? String(error)}`;
 }
 
 /** 插件 id 只允许安全字符；扫描时已校验，这里再做一道路径安全 */
@@ -119,6 +137,8 @@ export class PluginHost {
     if (fs.existsSync(this.opts.pluginsDir)) {
       for (const entry of fs.readdirSync(this.opts.pluginsDir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
+        // 安装中的 staging 目录不是插件（也不是用户可安装的目录）
+        if (entry.name.startsWith('.')) continue;
         const dir = path.join(this.opts.pluginsDir, entry.name);
         const result = parsePluginManifest(readJson(path.join(dir, 'manifest.json')));
         if (!result.ok) continue;
@@ -235,83 +255,158 @@ export class PluginHost {
   }
 
   /**
-   * 从目录安装插件（v1：手动目录安装；zip 安装属 v1.5）。
+   * 从目录安装插件。
    *
-   * 校验 manifest → 拒绝符号链接 → 复制到 `<pluginsDir>/<id>`。
-   * 已存在同 id 时拒绝（不覆盖用户当前版本）。
+   * P0-C 起与 zip 共用同一套校验：限额/符号链接/严格 manifest/入口存在/integrity。
+   * 先把内容复制到插件目录下的私有 staging，全部通过后再 `rename` 提升——失败不会
+   * 留下半装好的目录，也不会让 `list()` 看到未完成的内容。
+   *
+   * @param sourceDir - 用户选择的插件目录。
+   * @param options - 取消信号。
+   * @returns 安装后的插件信息，或面向用户的错误。
    */
-  installFromDirectory(sourceDir: string): PluginInfo | { error: string } {
+  async installFromDirectory(
+    sourceDir: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<PluginInfo | { error: string }> {
     const abs = path.resolve(sourceDir);
     let stat: fs.Stats;
     try {
-      stat = fs.statSync(abs);
+      stat = fs.lstatSync(abs);
     } catch {
       return { error: '目录不存在' };
     }
+    if (stat.isSymbolicLink()) return { error: '插件目录不能是符号链接' };
     if (!stat.isDirectory()) return { error: '不是目录' };
-    const result = parsePluginManifest(readJson(path.join(abs, 'manifest.json')));
-    if (!result.ok) return { error: result.error };
-    const compat = this.checkManifest(result.manifest);
-    if (!compat.ok) return { error: `不兼容：${compat.message ?? '版本范围不满足'}` };
-    const id = result.manifest.id;
-    const target = path.join(this.opts.pluginsDir, safeDirName(id));
-    if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
+
+    let stage: string | null = null;
     try {
-      // 拒绝符号链接（manifest 之外的资源也不允许指到插件目录外）
-      const walk = (dir: string): boolean => {
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-          if (entry.isSymbolicLink()) return false;
-          if (entry.isDirectory() && !walk(path.join(dir, entry.name))) return false;
-        }
-        return true;
-      };
-      if (!walk(abs)) return { error: '插件目录包含符号链接，已拒绝安装' };
-      ensureDir(this.opts.pluginsDir);
-      fs.cpSync(abs, target, { recursive: true });
+      this.assertNotCancelled(options.signal);
+      // 先读 manifest 失败快速返回，再扫描整棵树（限额/链接/哈希）
+      const { manifest, warnings } = await loadStagedManifest(abs, (m) => this.checkManifest(m));
+      const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
+      if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
+      // 先在源目录做限额/链接检查（避免无谓复制），复制后再对 staging 重新扫描，
+      // 用真正落盘的内容计算哈希——避免「扫描后源文件被改动」的 TOCTOU
+      await scanPluginTree(abs);
+      this.assertNotCancelled(options.signal);
+      stage = this.createStagingDir();
+      fs.cpSync(abs, stage, { recursive: true, dereference: false });
+      const files = await scanPluginTree(stage);
+      warnings.push(...(await finalizeStagedTree(stage, manifest, files)));
+      const info = this.promoteStage(stage, manifest, warnings);
+      stage = null;
+      return info;
     } catch (error) {
-      return { error: `复制失败：${(error as Error).message}` };
+      return { error: installErrorMessage(error) };
+    } finally {
+      if (stage) this.removeStaging(stage);
     }
-    const info = this.list().find((p) => p.manifest.id === id) ?? null;
-    return info ?? { error: '安装后未能加载 manifest' };
   }
 
   /**
-   * 从 zip 安装（v1.5）。解压到临时目录后复用目录安装：
-   * - 拒绝绝对路径/`..`/反斜杠条目（防 zip-slip）；
-   * - 解压后的符号链接由 installFromDirectory 的遍历拒绝；
-   * - 支持 manifest 在 zip 根或单一顶层目录内。
+   * 从 zip 安装（v1.5，P0-C 起严格校验）。
+   *
+   * 顺序：解析中央目录并校验路径/限额/类型 → 读 manifest 并做兼容门控 →
+   * 解压到 staging（边写边计数/哈希）→ 入口/权限/integrity 校验 → `rename` 提升。
+   * 任何一步失败都会删除 staging，不会写出插件目录。
+   *
+   * @param zipPath - zip 路径。
+   * @param options - 取消信号（渲染层「取消安装」）。
+   * @returns 安装后的插件信息，或面向用户的错误。
    */
-  installFromArchive(zipPath: string): PluginInfo | { error: string } {
+  async installFromArchive(
+    zipPath: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<PluginInfo | { error: string }> {
     const abs = path.resolve(zipPath);
     if (!abs.toLowerCase().endsWith('.zip')) return { error: '仅支持 .zip' };
-    let entries: string[];
+    let stage: string | null = null;
     try {
-      entries = execFileSync('unzip', ['-Z1', abs], { encoding: 'utf-8', maxBuffer: 4 * 1024 * 1024 })
-        .split('\n').filter(Boolean);
+      stage = this.createStagingDir();
+      const { manifest, warnings } = await prepareArchiveToStage({
+        zipPath: abs,
+        stageDir: stage,
+        signal: options.signal,
+        checkCompatibility: (m) => this.checkManifest(m),
+      });
+      const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
+      if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
+      const info = this.promoteStage(stage, manifest, warnings);
+      stage = null;
+      return info;
     } catch (error) {
-      return { error: `读取 zip 失败：${(error as Error).message}` };
-    }
-    for (const entry of entries) {
-      if (entry.startsWith('/') || entry.includes('\\') || entry.split('/').includes('..')) {
-        return { error: `zip 包含不安全路径：${entry}` };
-      }
-    }
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-plugin-zip-'));
-    try {
-      execFileSync('unzip', ['-qq', abs, '-d', tmp], { stdio: 'ignore' });
-      let root = tmp;
-      if (!fs.existsSync(path.join(root, 'manifest.json'))) {
-        const dirs = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory());
-        if (dirs.length === 1 && fs.existsSync(path.join(root, dirs[0].name, 'manifest.json'))) {
-          root = path.join(root, dirs[0].name);
-        }
-      }
-      return this.installFromDirectory(root);
-    } catch (error) {
-      return { error: `解压失败：${(error as Error).message}` };
+      return { error: installErrorMessage(error) };
     } finally {
-      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+      if (stage) this.removeStaging(stage);
     }
+  }
+
+  /**
+   * 把 staging 原子提升为正式插件目录，并刷新插件列表。
+   *
+   * @param stage - 已通过全部校验的 staging 目录。
+   * @param manifest - 已校验 manifest。
+   * @param warnings - 安装提示（通过 toast 告知）。
+   * @returns 插件信息或错误。
+   */
+  private promoteStage(
+    stage: string,
+    manifest: PluginManifest,
+    warnings: string[],
+  ): PluginInfo | { error: string } {
+    const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
+    if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
+    try {
+      fs.renameSync(stage, target);
+    } catch (error) {
+      return { error: `安装失败：${(error as Error).message}` };
+    }
+    const info = this.list().find((p) => p.manifest.id === manifest.id) ?? null;
+    if (!info) return { error: '安装后未能加载 manifest' };
+    if (warnings.length > 0) this.opts.notify(warnings.join('；'));
+    return info;
+  }
+
+  /** 创建插件目录下的私有 staging（同一文件系统，便于原子 rename） */
+  private createStagingDir(): string {
+    ensureDir(this.opts.pluginsDir);
+    this.cleanupStaging();
+    return fs.mkdtempSync(path.join(this.opts.pluginsDir, STAGING_PREFIX));
+  }
+
+  /** 删除 staging（失败/取消路径） */
+  private removeStaging(stage: string): void {
+    try {
+      fs.rmSync(stage, { recursive: true, force: true });
+    } catch {
+      /* 清理失败不影响安装结果，残留由 cleanupStaging 兜底 */
+    }
+  }
+
+  /** 清理超过 1 小时的 staging 残留（进程崩溃/强杀留下的） */
+  private cleanupStaging(): void {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(this.opts.pluginsDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const cutoff = Date.now() - STAGING_MAX_AGE_MS;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith(STAGING_PREFIX)) continue;
+      const abs = path.join(this.opts.pluginsDir, entry.name);
+      try {
+        if (fs.statSync(abs).mtimeMs < cutoff) this.removeStaging(abs);
+      } catch {
+        /* 并发安装/已删除：忽略 */
+      }
+    }
+  }
+
+  /** 取消检查（staging 复制等同步步骤之间的兜底） */
+  private assertNotCancelled(signal: AbortSignal | undefined): void {
+    if (signal?.aborted) throw new ArchiveError('安装已取消', 'aborted');
   }
 
   /** 卸载插件（删安装目录；数据目录按约定保留） */

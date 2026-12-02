@@ -4,7 +4,8 @@
  * - `plugins:list`：扫描目录并返回 manifest + 运行状态；
  * - `plugins:set-enabled`：启停插件（启停结果由 `plugins:changed` 广播）；
  * - `plugins:call`：渲染层 → 主进程 → 插件后端（JSON-RPC）；
- * - `plugins:config-get/set`：插件自己的 `plugins.<id>.*` 配置命名空间。
+ * - `plugins:config-get/set`：插件自己的 `plugins.<id>.*` 配置命名空间；
+ * - `plugins:install-zip` + `plugins:install-cancel`：带取消的严格 zip 安装（P0-C）。
  *
  * 设计见 `docs/插件体系可行性报告.md` §四/§六/§七。
  */
@@ -17,6 +18,9 @@ function fail(message: string): { ok: false; error: string } {
 }
 
 export function registerPluginHandlers(host: PluginHost): void {
+  /** requestId → 取消句柄（仅覆盖进行中的 zip 安装） */
+  const installs = new Map<string, AbortController>();
+
   ipcMain.handle('plugins:list', (): PluginInfo[] => host.list());
 
   ipcMain.handle('plugins:set-enabled', (_event, id: unknown, enabled: unknown) => {
@@ -35,16 +39,31 @@ export function registerPluginHandlers(host: PluginHost): void {
     }
   });
 
-  ipcMain.handle('plugins:install', (_event, dir: unknown) => {
+  ipcMain.handle('plugins:install', async (_event, dir: unknown) => {
     if (typeof dir !== 'string' || !dir) return fail('参数非法');
-    const result = host.installFromDirectory(dir);
+    const result = await host.installFromDirectory(dir);
     return 'error' in result && result.error ? fail(result.error) : result;
   });
 
-  ipcMain.handle('plugins:install-zip', (_event, zipPath: unknown) => {
+  ipcMain.handle('plugins:install-zip', async (_event, zipPath: unknown, requestId: unknown) => {
     if (typeof zipPath !== 'string' || !zipPath) return fail('参数非法');
-    const result = host.installFromArchive(zipPath);
-    return 'error' in result && result.error ? fail(result.error) : result;
+    const key = typeof requestId === 'string' ? requestId.slice(0, 128) : '';
+    const controller = new AbortController();
+    if (key) installs.set(key, controller);
+    try {
+      const result = await host.installFromArchive(zipPath, { signal: controller.signal });
+      return 'error' in result && result.error ? fail(result.error) : result;
+    } finally {
+      if (key) installs.delete(key);
+    }
+  });
+
+  ipcMain.handle('plugins:install-cancel', (_event, requestId: unknown) => {
+    if (typeof requestId !== 'string' || !requestId) return fail('参数非法');
+    const controller = installs.get(requestId);
+    if (!controller) return fail('没有正在进行的安装');
+    controller.abort();
+    return { ok: true };
   });
 
   ipcMain.handle('plugins:uninstall', (_event, id: unknown) => {

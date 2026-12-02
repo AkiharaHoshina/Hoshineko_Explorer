@@ -194,6 +194,7 @@ const zhAC = {
   "settings.cat_i18n": '语言',
   "settings.cat_defaults": '默认设置',
   'settings.plugins_install_zip': '从 zip 安装',
+  'settings.plugins_install_cancel': '取消安裝',
   'settings.plugins_install': '安装插件',
   'settings.plugins_uninstall': '卸载',
   'settings.plugins_install_failed': '安装失败',
