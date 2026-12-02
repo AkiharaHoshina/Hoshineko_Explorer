@@ -1,5 +1,19 @@
 # 更新日志
 
+## v5.2.1003 — 插件 P0-B：CLI 与官方 UI 运行时预设
+
+- 版本号升至 `5.2.1003`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1003.AppImage` / `HoshinekoFM-5.2.1003-size.AppImage`。
+
+- **`@hoshineko/plugin-cli`**（`packages/plugin-cli`，私有工作区包）：`hoshineko-plugin create/build/pack/doctor`。
+  - `create`：`ui-backend` / `ui-only` / `backend-only` 模板；目录非空拒绝。
+  - `build`：按 `hoshineko.config.mjs` 的入口映射构建 UI/后端，改写 manifest 入口，先写临时目录、全成功才提升 `dist/`。
+  - `pack`：排序 + 固定 mtime + `zip -X`，产出 `integrity.json`（size/mode/sha256）、zip 与 `.sha256` 旁车；同输入 hash 可复现。
+  - `doctor`：Node/esbuild/manifest/源入口/zip 工具/既有 dist 一致性。
+- **官方 UI 预设（esbuild 运行时 shim）**：`react` / `react-dom/client` / `react/jsx-runtime` alias 到延迟读取宿主 `api.React`/`api.createRoot` 的垫片，自动 JSX 可用；直接打包 `@material/web`/`lit`/UI 包会构建失败（改从 `api.ui` 取），避免双实例白屏。
+- 后端构建内联 `@hoshineko/plugin-sdk-node`，安装包自包含。
+- 测试：CLI 6 例（create/build/pack 可复现/material-web 拒绝/doctor）；真实宿主 smoke：空目录 `create` → `build` → 启用 → React shim 挂载 → 后端 RPC 通过。
+
 ## v5.2.1002 — 插件 P0-B：后端 SDK 与假宿主
 
 - 版本号升至 `5.2.1002`；AppImage 产物名变为

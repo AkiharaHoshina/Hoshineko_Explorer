@@ -306,6 +306,15 @@ importers:
 
   packages/plugin-api: {}
 
+  packages/plugin-cli:
+    dependencies:
+      '@hoshineko/plugin-sdk-node':
+        specifier: workspace:*
+        version: link:../plugin-sdk-node
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+
   packages/plugin-sdk-node: {}
 
   packages/ui:
