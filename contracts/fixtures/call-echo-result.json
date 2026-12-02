@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "result": {
+    "echo": "from-ui",
+    "pluginId": "dev.hoshineko.helloworld",
+    "node": "v22.23.1",
+    "at": "2026-12-02T12:00:00.000Z"
+  }
+}

@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hoshineko.dev/contracts/protocol.json",
+  "title": "HoshinekoFM plugin wire protocol",
+  "description": "DRAFT（P0-A）：UDS + 4 字节无符号大端长度帧（UTF-8 字节数，不含头，单帧上限 4 MiB）+ JSON-RPC 2.0 子集。本文件定义信封与载荷；传输行为见 contracts/README.md。",
+  "$defs": {
+    "jsonValue": {
+      "description": "跨边界唯一允许的值；不接受 undefined / Date / Map / BigInt。",
+      "oneOf": [
+        { "type": "null" },
+        { "type": "boolean" },
+        { "type": "number" },
+        { "type": "string" },
+        { "type": "array", "items": { "$ref": "#/$defs/jsonValue" } },
+        { "type": "object", "additionalProperties": { "$ref": "#/$defs/jsonValue" } }
+      ]
+    },
+    "rpcError": {
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": true,
+      "properties": {
+        "code": { "type": "integer", "description": "稳定错误码；-32601 未知方法，-32603 内部错误，-32000 认证/权限" },
+        "message": { "type": "string", "description": "人类可读；不得依赖它做程序判断" },
+        "data": { "$ref": "#/$defs/jsonValue" }
+      }
+    },
+    "request": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method"],
+      "additionalProperties": true,
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "oneOf": [{ "type": "integer" }, { "type": "string" }], "description": "请求 id；宿主当前用递增整数，接收端需兼容安全整数" },
+        "method": { "type": "string", "minLength": 1 },
+        "params": { "$ref": "#/$defs/jsonValue" }
+      }
+    },
+    "notification": {
+      "type": "object",
+      "required": ["jsonrpc", "method"],
+      "additionalProperties": true,
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "method": { "type": "string", "minLength": 1 },
+        "params": { "$ref": "#/$defs/jsonValue" }
+      },
+      "not": { "required": ["id"] }
+    },
+    "successResponse": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "result"],
+      "additionalProperties": true,
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "oneOf": [{ "type": "integer" }, { "type": "string" }] },
+        "result": { "$ref": "#/$defs/jsonValue" }
+      },
+      "not": { "required": ["error"] }
+    },
+    "errorResponse": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "error"],
+      "additionalProperties": true,
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "oneOf": [{ "type": "integer" }, { "type": "string" }] },
+        "error": { "$ref": "#/$defs/rpcError" }
+      },
+      "not": { "required": ["result"] }
+    },
+    "initializeParams": {
+      "type": "object",
+      "required": ["protocolVersion", "apiVersion", "token", "pluginId", "instanceId"],
+      "additionalProperties": true,
+      "properties": {
+        "protocolVersion": { "type": "integer", "description": "线协议整数；当前为 1" },
+        "apiVersion": { "type": "string", "description": "宿主实现的插件 API 版本（如 1.0.0）" },
+        "token": { "type": "string", "description": "宿主生成的握手 token；插件应校验自身环境变量一致" },
+        "pluginId": { "type": "string" },
+        "instanceId": { "type": "string", "description": "本次启动实例；重连/重订阅用它区分旧连接" },
+        "locale": { "type": "string" },
+        "config": { "type": "object", "description": "插件配置快照（键为 plugins.<id>.<setting> 的设置项）" },
+        "permissions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "initializeResult": {
+      "type": "object",
+      "required": ["methods"],
+      "additionalProperties": true,
+      "properties": {
+        "methods": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "插件暴露给 UI 的方法名表；仅作能力发现，宿主不做调用白名单"
+        }
+      }
+    },
+    "fileChangedEvent": {
+      "type": "object",
+      "required": ["path"],
+      "additionalProperties": true,
+      "properties": {
+        "path": { "type": "string", "description": "被监听的目录（realpath 归一后的绝对路径）" },
+        "filename": { "type": ["string", "null"] },
+        "eventType": { "type": "string", "description": "fs.watch 的 eventType（rename/change）" }
+      }
+    },
+    "uiInitializeParams": {
+      "type": "object",
+      "required": ["token", "pluginId"],
+      "additionalProperties": true,
+      "properties": {
+        "token": { "type": "string", "description": "HOSHINEKO_PLUGIN_UI_TOKEN；错误 token 必须返回错误" },
+        "pluginId": { "type": "string" }
+      }
+    },
+    "uiMessage": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "type": { "type": "string", "description": "插件自定义事件名（ready/fileChanged/...）" },
+        "at": { "type": "string", "description": "ISO 8601 时间；插件可选" }
+      }
+    }
+  }
+}

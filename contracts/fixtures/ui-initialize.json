@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "ui/initialize",
+  "params": {
+    "token": "9a41d3...ui-token",
+    "pluginId": "dev.hoshineko.helloworld"
+  }
+}

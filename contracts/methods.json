@@ -1,0 +1,225 @@
+{
+  "protocolVersion": 1,
+  "notes": "方法表（P0-A）。$ref 指向同目录 protocol.json 的 $defs；宿主实现见 electron/plugins/host.ts 与 rpc.ts。逐项标 implemented/proposed，禁止生成「可调用但宿主没有」的 SDK。",
+  "hostToPlugin": [
+    {
+      "name": "plugin/initialize",
+      "kind": "request",
+      "params": {
+        "$ref": "protocol.json#/$defs/initializeParams"
+      },
+      "result": {
+        "$ref": "protocol.json#/$defs/initializeResult"
+      },
+      "since": "1.0.0",
+      "status": "implemented"
+    },
+    {
+      "name": "plugin/activate",
+      "kind": "notification",
+      "since": "1.0.0",
+      "status": "implemented"
+    },
+    {
+      "name": "plugin/ping",
+      "kind": "request",
+      "params": null,
+      "result": {
+        "const": "pong"
+      },
+      "since": "1.0.0",
+      "status": "implemented",
+      "description": "宿主只要求有响应以证明存活，不校验具体值；建议回 'pong'"
+    },
+    {
+      "name": "plugin/shutdown",
+      "kind": "notification",
+      "since": "1.0.0",
+      "status": "implemented"
+    },
+    {
+      "name": "event/fileChanged",
+      "kind": "notification",
+      "params": {
+        "$ref": "protocol.json#/$defs/fileChangedEvent"
+      },
+      "since": "1.5.0",
+      "status": "implemented"
+    }
+  ],
+  "pluginToHost": [
+    {
+      "name": "host/log",
+      "kind": "request",
+      "params": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "result": {
+        "type": "null"
+      },
+      "since": "1.0.0",
+      "status": "implemented"
+    },
+    {
+      "name": "host/config.get",
+      "kind": "request",
+      "params": {
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          }
+        }
+      },
+      "result": {
+        "$ref": "protocol.json#/$defs/jsonValue"
+      },
+      "since": "1.0.0",
+      "status": "implemented"
+    },
+    {
+      "name": "host/config.set",
+      "kind": "request",
+      "params": {
+        "type": "object",
+        "required": [
+          "key",
+          "value"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "protocol.json#/$defs/jsonValue"
+          }
+        }
+      },
+      "result": {
+        "type": "boolean",
+        "description": "成功为 true；失败以 JSON-RPC error 返回"
+      },
+      "since": "1.0.0",
+      "status": "implemented"
+    },
+    {
+      "name": "host/notification.show",
+      "kind": "request",
+      "params": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "result": {
+        "type": "boolean",
+        "description": "宿主当前固定返回 true"
+      },
+      "since": "1.0.0",
+      "status": "implemented"
+    },
+    {
+      "name": "host/fs.watch",
+      "kind": "request",
+      "params": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "绝对路径；宿主做 realpath 归一，非递归"
+          }
+        }
+      },
+      "result": {
+        "type": "boolean"
+      },
+      "permission": "fs.read",
+      "since": "1.5.0",
+      "status": "implemented"
+    },
+    {
+      "name": "host/fs.unwatch",
+      "kind": "request",
+      "params": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "result": {
+        "type": "boolean"
+      },
+      "permission": "fs.read",
+      "since": "1.5.0",
+      "status": "implemented"
+    },
+    {
+      "name": "plugin/ui.message",
+      "kind": "notification",
+      "params": {
+        "$ref": "protocol.json#/$defs/uiMessage"
+      },
+      "since": "1.5.0",
+      "status": "implemented",
+      "description": "宿主广播为 plugin:ui-message → 插件 UI 的 api.backend.onMessage"
+    }
+  ],
+  "uiDirect": [
+    {
+      "name": "ui/initialize",
+      "kind": "request",
+      "params": {
+        "$ref": "protocol.json#/$defs/uiInitializeParams"
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "since": "1.5.0",
+      "status": "implemented",
+      "description": "preload 经 UDS 直连插件；token 错误必须拒绝"
+    },
+    {
+      "name": "ui/echo",
+      "kind": "request",
+      "params": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "result": {
+        "$ref": "protocol.json#/$defs/jsonValue"
+      },
+      "since": "1.5.0",
+      "status": "sample-only",
+      "description": "样例方法；真实插件自定义，宿主不解析"
+    }
+  ]
+}

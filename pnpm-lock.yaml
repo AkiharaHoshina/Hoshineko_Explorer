@@ -301,6 +301,8 @@ importers:
         specifier: ^9.1.0
         version: 9.1.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
 
+  packages/plugin-api: {}
+
   packages/ui:
     devDependencies:
       '@lit/react':
