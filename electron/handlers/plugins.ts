@@ -11,10 +11,11 @@
  */
 import { ipcMain } from 'electron';
 import type { PluginHost, PluginInfo } from '../plugins/host';
+import type { InstallErrorCode } from '../plugins/archive';
 
-/** IPC 层错误（渲染层按 message 展示） */
-function fail(message: string): { ok: false; error: string } {
-  return { ok: false, error: message };
+/** IPC 层错误（`code` 供渲染层 i18n，`error` 保留细节） */
+function fail(message: string, code: InstallErrorCode = 'invalid-argument'): { ok: false; error: string; code: InstallErrorCode } {
+  return { ok: false, error: message, code };
 }
 
 export function registerPluginHandlers(host: PluginHost): void {
@@ -42,7 +43,7 @@ export function registerPluginHandlers(host: PluginHost): void {
   ipcMain.handle('plugins:install', async (_event, dir: unknown) => {
     if (typeof dir !== 'string' || !dir) return fail('参数非法');
     const result = await host.installFromDirectory(dir);
-    return 'error' in result && result.error ? fail(result.error) : result;
+    return 'code' in result ? fail(result.error, result.code) : result;
   });
 
   ipcMain.handle('plugins:install-zip', async (event, zipPath: unknown, requestId: unknown) => {
@@ -51,7 +52,7 @@ export function registerPluginHandlers(host: PluginHost): void {
     if (rawId.length > 200) return fail('requestId 过长');
     // 取消句柄绑定到发起窗口：不同窗口用同一个 id 也不会互相取消/覆盖
     const key = rawId ? `${event.sender.id}\u0000${rawId}` : '';
-    if (key && installs.has(key)) return fail('该安装请求已在进行中');
+    if (key && installs.has(key)) return fail('该安装请求已在进行中', 'busy');
     const controller = new AbortController();
     /** 窗口关闭时终止安装，避免后台继续读写 staging */
     const onDestroyed = (): void => controller.abort();
@@ -61,7 +62,7 @@ export function registerPluginHandlers(host: PluginHost): void {
     }
     try {
       const result = await host.installFromArchive(zipPath, { signal: controller.signal });
-      return 'error' in result && result.error ? fail(result.error) : result;
+      return 'code' in result ? fail(result.error, result.code) : result;
     } finally {
       if (key) {
         event.sender.off('destroyed', onDestroyed);
@@ -73,7 +74,7 @@ export function registerPluginHandlers(host: PluginHost): void {
   ipcMain.handle('plugins:install-cancel', (event, requestId: unknown) => {
     if (typeof requestId !== 'string' || !requestId) return fail('参数非法');
     const controller = installs.get(`${event.sender.id}\u0000${requestId}`);
-    if (!controller) return fail('没有正在进行的安装');
+    if (!controller) return fail('没有正在进行的安装', 'not-found');
     controller.abort();
     return { ok: true };
   });

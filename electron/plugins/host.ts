@@ -19,7 +19,7 @@ import * as path from 'node:path';
 import { RpcPeer } from './rpc';
 import { parsePluginManifest, type PluginManifest } from './manifest';
 import { checkCompatibility, type CompatibilityResult } from './compat';
-import { ArchiveError } from './archive';
+import { ArchiveError, type InstallErrorCode } from './archive';
 import {
   copyPluginTree,
   finalizeStagedTree,
@@ -37,6 +37,12 @@ export interface PluginInfo {
   status: PluginRuntimeStatus;
   /** 最近一次错误（启动失败/崩溃原因） */
   error?: string;
+}
+
+/** 安装失败（`code` 供渲染层 i18n；`error` 保留具体细节） */
+export interface PluginInstallFailure {
+  error: string;
+  code: InstallErrorCode;
 }
 
 /** 宿主依赖注入：配置与通知由 main.ts 提供 */
@@ -116,10 +122,10 @@ function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
-/** 安装错误 → 面向用户的消息（归档错误直接展示，其它补上下文） */
-function installErrorMessage(error: unknown): string {
-  if (error instanceof ArchiveError) return error.message;
-  return `安装失败：${(error as Error)?.message ?? String(error)}`;
+/** 安装错误 → 面向用户的失败对象（归档错误直接展示，其它补上下文） */
+function toInstallFailure(error: unknown): PluginInstallFailure {
+  if (error instanceof ArchiveError) return { error: error.message, code: error.code };
+  return { error: `安装失败：${(error as Error)?.message ?? String(error)}`, code: 'io' };
 }
 
 /** 插件 id 只允许安全字符；扫描时已校验，这里再做一道路径安全 */
@@ -278,16 +284,16 @@ export class PluginHost {
   async installFromDirectory(
     sourceDir: string,
     options: { signal?: AbortSignal } = {},
-  ): Promise<PluginInfo | { error: string }> {
+  ): Promise<PluginInfo | PluginInstallFailure> {
     const abs = path.resolve(sourceDir);
     let stat: fs.Stats;
     try {
       stat = fs.lstatSync(abs);
     } catch {
-      return { error: '目录不存在' };
+      return { error: '目录不存在', code: 'not-found' };
     }
-    if (stat.isSymbolicLink()) return { error: '插件目录不能是符号链接' };
-    if (!stat.isDirectory()) return { error: '不是目录' };
+    if (stat.isSymbolicLink()) return { error: '插件目录不能是符号链接', code: 'unsafe-path' };
+    if (!stat.isDirectory()) return { error: '不是目录', code: 'invalid-argument' };
 
     const signal = installDeadline(options.signal, DIRECTORY_INSTALL_TIMEOUT_MS);
     let stage: string | null = null;
@@ -296,21 +302,23 @@ export class PluginHost {
       // 预检只用于快速失败；复制完成后会以 staging 内的 manifest 为准重新校验
       const targetPath = (id: string): string => path.join(this.opts.pluginsDir, safeDirName(id));
       const prechecked = await loadStagedManifest(abs, (m) => this.checkManifest(m));
-      if (fs.existsSync(targetPath(prechecked.manifest.id))) return { error: '同 id 插件已安装' };
+      if (fs.existsSync(targetPath(prechecked.manifest.id))) return { error: '同 id 插件已安装', code: 'exists' };
 
       stage = this.createStagingDir();
       const files = await copyPluginTree(abs, stage, { signal });
       this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
       // 权威 manifest 来自真正落盘的 staging，避免「源目录在安装期间被改写」
       const { manifest, warnings } = await loadStagedManifest(stage, (m) => this.checkManifest(m));
-      if (fs.existsSync(targetPath(manifest.id))) return { error: '同 id 插件已安装' };
+      if (fs.existsSync(targetPath(manifest.id))) return { error: '同 id 插件已安装', code: 'exists' };
       warnings.push(...(await finalizeStagedTree(stage, manifest, files, { signal })));
       this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
       const result = this.commitStage(stage, manifest, warnings);
       if (result.committed) stage = null;
-      return result.error ? { error: result.error } : (result.info as PluginInfo);
+      return result.error
+        ? { error: result.error, code: result.code ?? 'unknown' }
+        : (result.info as PluginInfo);
     } catch (error) {
-      return { error: installErrorMessage(error) };
+      return toInstallFailure(error);
     } finally {
       if (stage) this.removeStaging(stage);
     }
@@ -330,9 +338,9 @@ export class PluginHost {
   async installFromArchive(
     zipPath: string,
     options: { signal?: AbortSignal } = {},
-  ): Promise<PluginInfo | { error: string }> {
+  ): Promise<PluginInfo | PluginInstallFailure> {
     const abs = path.resolve(zipPath);
-    if (!abs.toLowerCase().endsWith('.zip')) return { error: '仅支持 .zip' };
+    if (!abs.toLowerCase().endsWith('.zip')) return { error: '仅支持 .zip', code: 'invalid-argument' };
     const signal = installDeadline(options.signal);
     let stage: string | null = null;
     try {
@@ -344,13 +352,15 @@ export class PluginHost {
         checkCompatibility: (m) => this.checkManifest(m),
       });
       const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
-      if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
+      if (fs.existsSync(target)) return { error: '同 id 插件已安装', code: 'exists' };
       this.assertNotCancelled(signal);
       const result = this.commitStage(stage, manifest, warnings);
       if (result.committed) stage = null;
-      return result.error ? { error: result.error } : (result.info as PluginInfo);
+      return result.error
+        ? { error: result.error, code: result.code ?? 'unknown' }
+        : (result.info as PluginInfo);
     } catch (error) {
-      return { error: installErrorMessage(error) };
+      return toInstallFailure(error);
     } finally {
       if (stage) this.removeStaging(stage);
     }
@@ -372,17 +382,17 @@ export class PluginHost {
     stage: string,
     manifest: PluginManifest,
     warnings: string[],
-  ): { committed: boolean; info?: PluginInfo; error?: string } {
+  ): { committed: boolean; info?: PluginInfo; error?: string; code?: InstallErrorCode } {
     const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
-    if (fs.existsSync(target)) return { committed: false, error: '同 id 插件已安装' };
+    if (fs.existsSync(target)) return { committed: false, error: '同 id 插件已安装', code: 'exists' };
     try {
       fs.renameSync(stage, target);
     } catch (error) {
-      return { committed: false, error: `安装失败：${(error as Error).message}` };
+      return { committed: false, error: `安装失败：${(error as Error).message}`, code: 'io' };
     }
     const info = this.list().find((p) => p.manifest.id === manifest.id) ?? null;
     if (!info) {
-      return { committed: true, error: '已复制到插件目录，但刷新插件列表失败；请重新打开设置页' };
+      return { committed: true, error: '已复制到插件目录，但刷新插件列表失败；请重新打开设置页', code: 'refresh' };
     }
     if (warnings.length > 0) this.opts.notify(warnings.join('；'));
     return { committed: true, info };
@@ -429,7 +439,7 @@ export class PluginHost {
     if (!signal?.aborted) return;
     const reason = signal.reason as { name?: string } | undefined;
     if (reason?.name === 'TimeoutError') {
-      throw new ArchiveError(`安装超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`, 'aborted');
+      throw new ArchiveError(`安装超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`, 'timeout');
     }
     throw new ArchiveError('安装已取消', 'aborted');
   }

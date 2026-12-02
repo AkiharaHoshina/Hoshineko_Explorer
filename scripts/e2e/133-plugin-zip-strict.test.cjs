@@ -230,6 +230,7 @@ function assertNoStaging() {
     // ── 8) 取消通道：未知 requestId 返回明确错误 ──
     const cancel = (await h.js(win, `window.electron.pluginsInstallCancel('no-such-install')`)).value;
     h.assert.ok(cancel && cancel.ok === false && /没有正在进行的安装/.test(cancel.error ?? ''), `未知 requestId 应返回错误（实际 ${JSON.stringify(cancel)}）`);
+    h.assert.equal(cancel.code, 'not-found', `未知 requestId 应带 not-found 分类（实际 ${JSON.stringify(cancel)}）`);
 
     // ── 9) 进行中的安装可被取消：大包 + 轮询取消直到命中 ──
     const bigDir = writePlugin('dev.e2e.zip.cancel');
@@ -252,6 +253,7 @@ function assertNoStaging() {
     })()`, true)).value;
     h.assert.equal(cancelRun.cancelled, true, `应能命中进行中的安装（实际 ${JSON.stringify(cancelRun)}）`);
     h.assert.ok(cancelRun.result && cancelRun.result.ok === false && /已取消/.test(cancelRun.result.error ?? ''), `取消后应返回已取消（实际 ${JSON.stringify(cancelRun)}）`);
+    h.assert.equal(cancelRun.result.code, 'aborted', `取消应带 aborted 分类（实际 ${JSON.stringify(cancelRun)}）`);
     h.assert.equal(fs.existsSync(path.join(ROOT, 'dev.e2e.zip.cancel')), false, '取消后不应落盘');
     assertNoStaging();
 

@@ -5,7 +5,19 @@
  * `plugins:changed` 广播刷新。
  */
 import { useCallback, useEffect, useState } from 'react';
-import type { PluginInfo, PluginCallResult, PluginConfigResult } from '../types/plugin';
+import type {
+  PluginInfo,
+  PluginCallResult,
+  PluginConfigResult,
+  PluginInstallErrorCode,
+} from '../types/plugin';
+
+/** 安装结果（失败带分类，供设置页做本地化提示） */
+export interface PluginInstallOutcome {
+  ok: boolean;
+  error?: string;
+  code?: PluginInstallErrorCode;
+}
 
 /**
  * 进行中的 zip 安装（窗口级，跨设置页挂载/卸载共享）。
@@ -29,8 +41,8 @@ export interface UsePluginsResult {
   loading: boolean;
   reload: () => Promise<void>;
   setEnabled: (id: string, enabled: boolean) => Promise<void>;
-  install: (dir: string) => Promise<{ ok: boolean; error?: string }>;
-  installZip: (zipPath: string, requestId?: string) => Promise<{ ok: boolean; error?: string }>;
+  install: (dir: string) => Promise<PluginInstallOutcome>;
+  installZip: (zipPath: string, requestId?: string) => Promise<PluginInstallOutcome>;
   /** 取消进行中的 zip 安装（P0-C；requestId 与 installZip 时一致） */
   cancelInstallZip: (requestId: string) => Promise<void>;
   uninstall: (id: string) => Promise<{ ok: boolean; error?: string }>;
@@ -83,7 +95,7 @@ export function usePlugins(): UsePluginsResult {
     try {
       const res = await window.electron?.pluginsInstall?.(dir);
       await reload();
-      if (res && 'ok' in res && res.ok === false) return { ok: false, error: res.error };
+      if (res && 'ok' in res && res.ok === false) return { ok: false, error: res.error, code: res.code };
       if (res && 'error' in res) return { ok: false, error: (res as { error: string }).error };
       return { ok: true };
     } catch (error) {
@@ -96,7 +108,7 @@ export function usePlugins(): UsePluginsResult {
     try {
       const res = await window.electron?.pluginsInstallZip?.(zipPath, requestId);
       await reload();
-      if (res && 'ok' in res && res.ok === false) return { ok: false, error: res.error };
+      if (res && 'ok' in res && res.ok === false) return { ok: false, error: res.error, code: res.code };
       if (res && 'error' in res) return { ok: false, error: (res as { error: string }).error };
       return { ok: true };
     } catch (error) {

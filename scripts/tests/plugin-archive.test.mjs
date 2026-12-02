@@ -21,6 +21,7 @@ const { inspectArchive, extractArchive, normalizeArchivePath, ArchiveError } = r
   '../../dist-electron/plugins/archive.js',
 );
 const { copyPluginTree, prepareArchiveToStage, scanPluginTree } = require('../../dist-electron/plugins/install.js');
+const { PluginHost } = require('../../dist-electron/plugins/host.js');
 
 /** 临时目录（测试结束删除） */
 function tempDir(prefix = 'hoshineko-p0c-') {
@@ -523,4 +524,74 @@ test('copyPluginTree：复制时计量并拒绝超限/符号链接/取消', asyn
   const controller = new AbortController();
   controller.abort();
   await rejectsWith(() => copyPluginTree(source, tempDir(), { signal: controller.signal }), /安装已取消/);
+});
+
+
+/** 创建只用于安装测试的宿主（不启动任何插件） */
+function makeHost() {
+  const root = tempDir('hoshineko-p0c-host-');
+  return {
+    host: new PluginHost({
+      getConfigValue: () => undefined,
+      setConfigValue: () => null,
+      notify: () => {},
+      onChange: () => {},
+      pluginsDir: path.join(root, 'plugins'),
+      dataDir: path.join(root, 'data'),
+      stateFile: path.join(root, 'state.json'),
+      locale: () => 'zh-CN',
+      hostVersion: () => '5.2.1007',
+    }),
+    root,
+  };
+}
+
+test('安装失败带稳定错误码：not-found / unsafe-path / limit / unsupported / integrity / manifest / incompatible', async () => {
+  const { host } = makeHost();
+
+  assert.equal((await host.installFromArchive(path.join(os.tmpdir(), 'no-such-plugin.zip'))).code, 'not-found');
+  assert.equal((await host.installFromDirectory(path.join(os.tmpdir(), 'no-such-plugin-dir'))).code, 'not-found');
+
+  const unsafe = writeZip('code-unsafe.zip', pluginFiles().concat([{ name: '../evil', data: 'x' }]));
+  assert.equal((await host.installFromArchive(unsafe)).code, 'unsafe-path');
+
+  const limited = writeZip('code-limit.zip', pluginFiles().concat([{ name: 'big.bin', data: 'x', declaredSize: 101 * 1024 * 1024 }]));
+  assert.equal((await host.installFromArchive(limited)).code, 'limit');
+
+  const unsupported = writeZip('code-method.zip', pluginFiles().concat([{ name: 'x.bin', data: 'x', method: 12 }]));
+  assert.equal((await host.installFromArchive(unsupported)).code, 'unsupported');
+
+  const badCrc = writeZip('code-crc.zip', pluginFiles().map((entry) => ({ ...entry, declaredCrc: 0 })));
+  assert.equal((await host.installFromArchive(badCrc)).code, 'integrity');
+
+  const badManifest = writeZip('code-manifest.zip', [{ name: 'manifest.json', data: '{ not json' }]);
+  assert.equal((await host.installFromArchive(badManifest)).code, 'manifest');
+
+  const incompatible = manifest({ apiVersion: '^2.0.0', contributes: { views: [], commands: [], sidebar: [], settings: [] } });
+  const incompatibleZip = writeZip('code-incompatible.zip', pluginFiles(incompatible));
+  assert.equal((await host.installFromArchive(incompatibleZip)).code, 'incompatible');
+});
+
+test('安装失败带稳定错误码：exists / aborted / timeout', async () => {
+  const { host, root } = makeHost();
+  const zip = writeZip('code-ok.zip', pluginFiles());
+
+  const first = await host.installFromArchive(zip);
+  assert.equal(first.manifest?.id, 'dev.test.hello');
+  assert.equal(fs.existsSync(path.join(root, 'plugins', 'dev.test.hello', 'manifest.json')), true);
+
+  const second = await host.installFromArchive(zip);
+  assert.equal(second.code, 'exists');
+
+  const aborted = new AbortController();
+  aborted.abort();
+  const cancelled = await host.installFromArchive(writeZip('code-cancel.zip', pluginFiles().map((entry) => ({ ...entry, name: `other/${entry.name}` }))), {
+    signal: aborted.signal,
+  });
+  assert.equal(cancelled.code, 'aborted');
+
+  const timeoutSignal = AbortSignal.timeout(1);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const timedOut = await host.installFromArchive(zip, { signal: timeoutSignal });
+  assert.equal(timedOut.code, 'timeout');
 });

@@ -26,6 +26,7 @@ import {
   readArchiveEntry,
   type ArchiveLimits,
   type ExtractedFile,
+  type InstallErrorCode,
 } from './archive';
 import {
   parsePluginManifest,
@@ -73,8 +74,15 @@ interface IntegrityRecord {
 const INTEGRITY_MAX_BYTES = 4 * 1024 * 1024;
 
 /** 抛出面向用户的安装错误 */
-function fail(message: string, code: 'format' | 'limit' | 'unsafe-path' | 'integrity' | 'io' | 'aborted' = 'format'): never {
+function fail(message: string, code: InstallErrorCode = 'format'): never {
   throw new ArchiveError(message, code);
+}
+
+/** 把取消/超时信号映射成带分类的安装错误 */
+function signalError(signal: AbortSignal | undefined): ArchiveError {
+  const reason = signal?.reason as { name?: string } | undefined;
+  if (reason?.name === 'TimeoutError') return new ArchiveError('安装超时', 'timeout');
+  return new ArchiveError('安装已取消', 'aborted');
 }
 
 /**
@@ -85,15 +93,20 @@ function fail(message: string, code: 'format' | 'limit' | 'unsafe-path' | 'integ
  * @param label - 错误信息里的名字。
  * @returns 文件内容。
  */
-async function readTextLimited(file: string, maxBytes: number, label: string): Promise<string> {
+async function readTextLimited(
+  file: string,
+  maxBytes: number,
+  label: string,
+  missingCode: InstallErrorCode = 'manifest',
+): Promise<string> {
   let stat;
   try {
     stat = await fsp.lstat(file);
   } catch {
-    fail(`${label} 不存在`);
+    fail(`${label} 不存在`, missingCode);
   }
   if (stat.isSymbolicLink()) fail(`${label} 不能是符号链接`, 'unsafe-path');
-  if (!stat.isFile()) fail(`${label} 不是普通文件`);
+  if (!stat.isFile()) fail(`${label} 不是普通文件`, missingCode);
   if (stat.size > maxBytes) fail(`${label} 超过 ${Math.round(maxBytes / 1024)} KiB 上限`, 'limit');
   return fsp.readFile(file, 'utf-8');
 }
@@ -108,7 +121,7 @@ function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    fail('manifest.json 不是合法 JSON');
+    fail('manifest.json 不是合法 JSON', 'manifest');
   }
 }
 
@@ -203,7 +216,7 @@ export async function copyPluginTree(
   let entries = 0;
 
   const check = (): void => {
-    if (signal?.aborted) throw new ArchiveError('安装已取消', 'aborted');
+    if (signal?.aborted) throw signalError(signal);
   };
 
   const walk = async (relDir: string): Promise<void> => {
@@ -258,7 +271,7 @@ export async function copyPluginTree(
         await pipeline(createReadStream(sourcePath), meter, createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal });
       } catch (error) {
         if (error instanceof ArchiveError) throw error;
-        if (signal?.aborted) throw new ArchiveError('安装已取消', 'aborted');
+        if (signal?.aborted) throw signalError(signal);
         fail(`复制失败：${rel}（${(error as Error).message}）`, 'io');
       }
       // 复制期间文件被改写（变长/变短）时拒绝，避免「扫描大小」与「实际内容」脱节
@@ -287,12 +300,12 @@ export function validateManifestText(
 ): { manifest: PluginManifest; warnings: string[] } {
   const raw = parseJson(text);
   const parsed = parsePluginManifest(raw);
-  if (!parsed.ok) fail(parsed.error);
+  if (!parsed.ok) fail(parsed.error, 'manifest');
   const strictErrors = validateManifestStrict(raw);
-  if (strictErrors.length > 0) fail(`manifest 校验失败：${strictErrors.join('；')}`);
+  if (strictErrors.length > 0) fail(`manifest 校验失败：${strictErrors.join('；')}`, 'manifest');
   const manifest = parsed.manifest;
   const compat = checkCompatibility(manifest);
-  if (!compat.ok) fail(`不兼容：${compat.message ?? '版本范围不满足'}`);
+  if (!compat.ok) fail(`不兼容：${compat.message ?? '版本范围不满足'}`, 'incompatible');
 
   const warnings: string[] = [];
   const unknown = unknownManifestIcons(manifest);
@@ -430,11 +443,11 @@ export async function finalizeStagedTree(
   options: { signal?: AbortSignal } = {},
 ): Promise<string[]> {
   const checkAbort = (): void => {
-    if (options.signal?.aborted) throw new ArchiveError('安装已取消', 'aborted');
+    if (options.signal?.aborted) throw signalError(options.signal);
   };
   const warnings: string[] = [];
   const entryErrors = validateEntryFiles(manifest, files);
-  if (entryErrors.length > 0) fail(entryErrors.join('；'));
+  if (entryErrors.length > 0) fail(entryErrors.join('；'), 'manifest');
 
   // 权限归一：普通文件 0644；只给声明过的 native 后端入口执行位
   const nativeEntry = manifest.backend?.kind === 'native' ? manifest.backend.entry : null;
@@ -508,7 +521,7 @@ export async function prepareArchiveToStage(options: {
     mode: 0o644,
   }));
   const entryErrors = validateEntryFiles(manifest, archiveEntries);
-  if (entryErrors.length > 0) fail(entryErrors.join('；'));
+  if (entryErrors.length > 0) fail(entryErrors.join('；'), 'manifest');
 
   const extracted = await extractArchive(options.zipPath, inspection, options.stageDir, {
     limits: options.limits,

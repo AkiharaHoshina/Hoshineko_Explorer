@@ -1,5 +1,15 @@
 # 更新日志
 
+## v5.2.1007 — 插件安装错误分类（IPC `code` + 本地化提示）
+
+- 版本号升至 `5.2.1007`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1007.AppImage` / `HoshinekoFM-5.2.1007-size.AppImage`。
+
+- **安装结果带稳定错误码**：`plugins:install` / `plugins:install-zip` / `plugins:install-cancel` 失败时返回 `{ ok: false, code, error }`；`code` 覆盖 `aborted` / `timeout` / `incompatible` / `exists` / `unsafe-path` / `limit` / `integrity` / `unsupported` / `manifest` / `not-found` / `busy` / `refresh` / `io` 等，`error` 继续保留文件名/原因等细节。
+- **UI 区分取消与失败**：取消安装提示「安装已取消」（info），超时/不兼容/已安装/刷新失败各有专门文案，其余走「安装失败：细节」；不再把主动取消显示成安装失败。
+- **语言文件补齐**：12 个语言文件新增 5 条安装提示；顺带补上之前缺失的 `plugins_install_cancel`（zh-CT / zh-HK / zh-TW）并统一 zh-AC 的简体文案。
+- **测试**：归档/安装单测 24 例（新增宿主级错误码断言：not-found / unsafe-path / limit / unsupported / integrity / manifest / incompatible / exists / aborted / timeout）；e2e 133 断言取消与未知 requestId 的 `code`；129/131/132/133 全绿。
+
 ## v5.2.1006 — 插件 P0-C 评审加固（真实字节预算 / 提交语义 / 取消与畸形归档）
 
 - 版本号升至 `5.2.1006`；AppImage 产物名变为

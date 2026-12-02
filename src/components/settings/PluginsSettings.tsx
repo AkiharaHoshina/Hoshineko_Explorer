@@ -8,16 +8,47 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Button } from '@akiharahoshina/hoshineko-explorer-ui/button';
 import { Icon } from '@akiharahoshina/hoshineko-explorer-ui/icon';
 import { OutlinedTextField, Switch } from '@akiharahoshina/hoshineko-explorer-ui/md';
-import { usePlugins } from '../../hooks/usePlugins';
+import { usePlugins, type PluginInstallOutcome } from '../../hooks/usePlugins';
 import { useLocale } from '../../i18n';
 import { t } from '../../i18n';
 import { buildPluginPath } from '../../utils/pluginPath';
 import { showToast } from '../../utils/toast';
 import { SettingsRow, SettingsSection } from './SettingsShared';
-import type { PluginInfo } from '../../types/plugin';
+import type { PluginInfo, PluginInstallErrorCode } from '../../types/plugin';
 
 interface PluginsSettingsProps {
   onNavigate: (path: string) => void;
+}
+
+/** 有专门文案的安装错误（其余走通用「安装失败」+ 细节） */
+const INSTALL_ERROR_KEYS: Partial<Record<PluginInstallErrorCode, string>> = {
+  timeout: 'settings.plugins_install_timeout',
+  incompatible: 'settings.plugins_install_incompatible',
+  exists: 'settings.plugins_install_exists',
+  refresh: 'settings.plugins_install_refresh_failed',
+};
+
+/**
+ * 安装失败 → toast 文案与类型。
+ *
+ * 取消不算错误（info）；超时/不兼容/已安装有专门文案；其余统一「安装失败：细节」。
+ *
+ * @param res - `install` / `installZip` 的结果。
+ * @returns toast 参数。
+ */
+function installFailureToast(res: PluginInstallOutcome): {
+  message: string;
+  type: 'info' | 'error' | 'warning';
+} {
+  if (res.code === 'aborted') {
+    return { message: t('settings.plugins_install_cancelled'), type: 'info' };
+  }
+  const key = res.code ? INSTALL_ERROR_KEYS[res.code] : undefined;
+  if (!key) {
+    return { message: `${t('settings.plugins_install_failed')}: ${res.error ?? ''}`, type: 'error' };
+  }
+  const detail = res.code === 'refresh' || !res.error ? '' : `：${res.error}`;
+  return { message: `${t(key)}${detail}`, type: res.code === 'refresh' ? 'warning' : 'error' };
 }
 
 const STATUS_KEY: Record<string, string> = {
@@ -85,7 +116,10 @@ export const PluginsSettings: React.FC<PluginsSettingsProps> = ({ onNavigate }) 
               const dir = picked?.[0];
               if (!dir) return;
               const res = await install(dir);
-              if (!res.ok) showToast(`${t('settings.plugins_install_failed')}: ${res.error ?? ''}`, 'error');
+              if (!res.ok) {
+                const toast = installFailureToast(res);
+                showToast(toast.message, toast.type);
+              }
             })();
           }}
         >
@@ -109,7 +143,10 @@ export const PluginsSettings: React.FC<PluginsSettingsProps> = ({ onNavigate }) 
                 // 每次安装一个 requestId：安装期间按钮变成「取消安装」（状态在 hook 里跨挂载保留）
                 const requestId = crypto.randomUUID();
                 const res = await installZip(zipPath, requestId);
-                if (!res.ok) showToast(`${t('settings.plugins_install_failed')}: ${res.error ?? ''}`, 'error');
+                if (!res.ok) {
+                  const toast = installFailureToast(res);
+                  showToast(toast.message, toast.type);
+                }
               })();
             }}
           >

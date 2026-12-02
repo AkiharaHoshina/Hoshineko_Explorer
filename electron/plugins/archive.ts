@@ -57,28 +57,48 @@ export const DEFAULT_ARCHIVE_LIMITS: ArchiveLimits = {
 /** 归档校验/解压错误（message 直接展示给用户） */
 export class ArchiveError extends Error {
   /** 机器可读的原因（`aborted` / `format` / `limit` / `unsafe-path` / `integrity`） */
-  readonly code: ArchiveErrorCode;
+  readonly code: InstallErrorCode;
 
   /**
    * @param message - 面向用户的中文错误。
-   * @param code - 错误分类，供调用方判断是否可重试。
+   * @param code - 错误分类，供调用方判断是否可重试、以及渲染层做 i18n。
    */
-  constructor(message: string, code: ArchiveErrorCode = 'format') {
+  constructor(message: string, code: InstallErrorCode = 'format') {
     super(message);
     this.name = 'ArchiveError';
     this.code = code;
   }
 }
 
-/** 归档错误分类 */
-export type ArchiveErrorCode =
+/**
+ * 插件安装错误分类（归档层与安装层共用）。
+ *
+ * 渲染层按 `code` 选择文案，`message` 仍保留具体细节（文件名/原因）用于诊断。
+ * - `aborted` / `timeout`：用户取消 / 超时
+ * - `incompatible`：版本门控失败
+ * - `exists`：同 id 已安装
+ * - `refresh`：已提交但刷新插件列表失败
+ */
+export type InstallErrorCode =
   | 'format'
   | 'limit'
   | 'unsafe-path'
   | 'unsupported'
   | 'integrity'
   | 'aborted'
-  | 'io';
+  | 'timeout'
+  | 'io'
+  | 'manifest'
+  | 'incompatible'
+  | 'exists'
+  | 'refresh'
+  | 'invalid-argument'
+  | 'not-found'
+  | 'busy'
+  | 'unknown';
+
+/** @deprecated 兼容旧名字；新代码请用 `InstallErrorCode` */
+export type ArchiveErrorCode = InstallErrorCode;
 
 /** 中央目录里的一条记录（已通过路径/类型/大小校验） */
 export interface ArchiveEntry {
@@ -164,7 +184,7 @@ async function readRange(file: string, start: number, length: number): Promise<B
 function abortError(signal: AbortSignal | undefined, timeoutMs: number): ArchiveError {
   const reason = signal?.reason as { name?: string } | undefined;
   if (reason?.name === 'TimeoutError') {
-    return new ArchiveError(`安装超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`, 'aborted');
+    return new ArchiveError(`安装超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`, 'timeout');
   }
   return new ArchiveError('安装已取消', 'aborted');
 }
@@ -269,7 +289,7 @@ export async function inspectArchive(
   try {
     stat = await fsp.lstat(zipPath);
   } catch {
-    fail('插件包不存在或无法访问');
+    fail('插件包不存在或无法访问', 'not-found');
   }
   if (stat.isSymbolicLink()) fail('插件包不能是符号链接', 'unsafe-path');
   if (!stat.isFile()) fail('插件包不是普通文件');
