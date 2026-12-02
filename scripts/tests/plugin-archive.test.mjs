@@ -351,6 +351,29 @@ test('prepareArchiveToStage：合格包落盘 + 缺 integrity 只给提示', asy
   assert.equal(fs.existsSync(path.join(stage, 'ui/index.js')), true);
 });
 
+test('prepareArchiveToStage：使用私有快照，安装中删除源包不影响结果且快照会清理', async () => {
+  const zip = writeZip('snapshot.zip', pluginFiles());
+  const stage = tempDir();
+  const countSnapshots = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('hoshineko-plugin-snapshot-')).length;
+  const before = countSnapshots();
+  let removed = false;
+  const prepared = await prepareArchiveToStage({
+    zipPath: zip,
+    stageDir: stage,
+    checkCompatibility: () => ({ ok: true }),
+    onProgress: () => {
+      if (removed) return;
+      removed = true;
+      fs.rmSync(zip);
+    },
+  });
+  assert.equal(removed, true);
+  assert.equal(fs.existsSync(zip), false);
+  assert.equal(prepared.manifest.id, 'dev.test.hello');
+  assert.equal(fs.readFileSync(path.join(stage, 'ui/index.js'), 'utf-8'), 'export function mount() {}\n');
+  assert.equal(countSnapshots(), before);
+});
+
 test('prepareArchiveToStage：入口缺失/图标未知/贡献点重复', async () => {
   const missingEntry = manifest();
   missingEntry.contributes.views = [{ id: 'main', title: 'Main', icon: 'extension', entry: 'ui/nope.js' }];

@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import * as fsp from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -64,6 +65,9 @@ interface IntegrityRecord {
   mode: number;
   sha256: string;
 }
+
+/** 归档私有快照目录前缀（os.tmpdir 下，安装结束即删） */
+const SNAPSHOT_PREFIX = 'hoshineko-plugin-snapshot-';
 
 /**
  * integrity.json 体积上限。
@@ -496,9 +500,53 @@ export async function finalizeStagedTree(
 }
 
 /**
+ * 把归档复制成私有快照（0600，临时目录），后续所有读取都只碰快照。
+ *
+ * 安装器会多次按偏移重新打开 zip（中央目录、manifest、各条目数据）；如果用户
+ * 或同步工具在安装期间替换源文件，「中央目录来自 A、数据来自 B」会得到无法解释的
+ * 结果。快照把来源钉死，代价是一次 ≤50 MiB 的复制。
+ *
+ * @param zipPath - 用户选择的归档路径。
+ * @param limits - 限额（先于复制做大小检查）。
+ * @returns 快照路径与清理函数。
+ */
+async function snapshotArchive(
+  zipPath: string,
+  limits: Partial<ArchiveLimits> = {},
+): Promise<{ path: string; dispose: () => Promise<void> }> {
+  const cfg: ArchiveLimits = { ...DEFAULT_ARCHIVE_LIMITS, ...limits };
+  let stat;
+  try {
+    stat = await fsp.lstat(zipPath);
+  } catch {
+    fail('插件包不存在或无法访问', 'not-found');
+  }
+  if (stat.isSymbolicLink()) fail('插件包不能是符号链接', 'unsafe-path');
+  if (!stat.isFile()) fail('插件包不是普通文件');
+  if (stat.size > cfg.archiveBytes) {
+    fail(`插件包超过 ${Math.round(cfg.archiveBytes / 1024 / 1024)} MiB 上限`, 'limit');
+  }
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), SNAPSHOT_PREFIX));
+  const snapshot = path.join(dir, 'plugin.zip');
+  try {
+    await fsp.copyFile(zipPath, snapshot);
+    await fsp.chmod(snapshot, 0o600);
+  } catch (error) {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    fail(`读取插件包失败：${(error as Error).message}`, 'io');
+  }
+  return {
+    path: snapshot,
+    dispose: async () => {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    },
+  };
+}
+
+/**
  * 把 zip 校验并解压到 staging，返回已通过门控的 manifest 与提示。
  *
- * @param options - zip 路径、staging 目录、取消信号与兼容性检查。
+ * @param options - zip 路径、staging 目录、取消信号、进度回调与兼容性检查。
  * @returns manifest 与提示。
  */
 export async function prepareArchiveToStage(options: {
@@ -507,34 +555,42 @@ export async function prepareArchiveToStage(options: {
   signal?: AbortSignal;
   limits?: Partial<ArchiveLimits>;
   checkCompatibility: CompatibilityCheck;
+  /** 解压进度（文件名；测试/诊断用） */
+  onProgress?: (file: string) => void;
 }): Promise<PreparedPlugin> {
-  const inspection = await inspectArchive(options.zipPath, options.limits);
-  const manifestText = (await readArchiveEntry(options.zipPath, inspection.manifestEntry)).toString('utf-8');
-  const { manifest, warnings: manifestWarnings } = validateManifestText(manifestText, options.checkCompatibility);
+  const snapshot = await snapshotArchive(options.zipPath, options.limits);
+  try {
+    const inspection = await inspectArchive(snapshot.path, options.limits);
+    const manifestText = (await readArchiveEntry(snapshot.path, inspection.manifestEntry)).toString('utf-8');
+    const { manifest, warnings: manifestWarnings } = validateManifestText(manifestText, options.checkCompatibility);
 
-  // 归档内的入口引用必须真实存在（写盘前就能判断）
-  const archiveFiles = archiveFileSet(inspection);
-  const archiveEntries: TreeFile[] = [...archiveFiles].map((file) => ({
-    path: file,
-    size: 0,
-    sha256: '',
-    mode: 0o644,
-  }));
-  const entryErrors = validateEntryFiles(manifest, archiveEntries);
-  if (entryErrors.length > 0) fail(entryErrors.join('；'), 'manifest');
+    // 归档内的入口引用必须真实存在（写盘前就能判断）
+    const archiveFiles = archiveFileSet(inspection);
+    const archiveEntries: TreeFile[] = [...archiveFiles].map((file) => ({
+      path: file,
+      size: 0,
+      sha256: '',
+      mode: 0o644,
+    }));
+    const entryErrors = validateEntryFiles(manifest, archiveEntries);
+    if (entryErrors.length > 0) fail(entryErrors.join('；'), 'manifest');
 
-  const extracted = await extractArchive(options.zipPath, inspection, options.stageDir, {
-    limits: options.limits,
-    signal: options.signal,
-  });
-  const files: TreeFile[] = extracted.files.map((file: ExtractedFile) => ({ ...file }));
-  // 解压后从 staging 重新读取 manifest 作为权威（归档在读取期间被替换时以实际落盘为准）
-  const staged = await loadStagedManifest(options.stageDir, options.checkCompatibility);
-  const warnings = [...new Set([
-    ...inspection.warnings,
-    ...manifestWarnings,
-    ...staged.warnings,
-    ...(await finalizeStagedTree(options.stageDir, staged.manifest, files, { signal: options.signal })),
-  ])];
-  return { manifest: staged.manifest, warnings };
+    const extracted = await extractArchive(snapshot.path, inspection, options.stageDir, {
+      limits: options.limits,
+      signal: options.signal,
+      onProgress: options.onProgress,
+    });
+    const files: TreeFile[] = extracted.files.map((file: ExtractedFile) => ({ ...file }));
+    // 解压后从 staging 重新读取 manifest 作为权威（防止快照之外的路径改写 manifest）
+    const staged = await loadStagedManifest(options.stageDir, options.checkCompatibility);
+    const warnings = [...new Set([
+      ...inspection.warnings,
+      ...manifestWarnings,
+      ...staged.warnings,
+      ...(await finalizeStagedTree(options.stageDir, staged.manifest, files, { signal: options.signal })),
+    ])];
+    return { manifest: staged.manifest, warnings };
+  } finally {
+    await snapshot.dispose();
+  }
 }
