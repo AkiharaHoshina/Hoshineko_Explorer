@@ -11,8 +11,8 @@ HoshinekoFM 插件开发 CLI（P0-B）：`create` / `build` / `pack` / `doctor`�
 | 命令 | 说明 |
 | --- | --- |
 | `create <dir>` | 生成工程，模板 `ui-backend`（默认）/ `ui-only` / `backend-only`；目录非空拒绝 |
-| `build` | 构建到 `dist/`（先构建到临时目录，全成功才提升） |
-| `pack` | 干净构建 + 固定时间戳/顺序 → `<id>-<version>.zip` + `.sha256` + `integrity.json` |
+| `build` | 构建到 `dist/`（唯一临时目录 → 备份旧产物 → 提升；失败不丢旧产物） |
+| `pack` | 干净构建 + 规范权限/时间戳/顺序 → `<id>-<version>.zip` + `.sha256` + `integrity.json` |
 | `doctor` | 只读诊断：Node、esbuild、manifest、源入口、`zip`/`unzip`、既有 dist 一致性 |
 
 选项：`--root <dir>`（build/pack/doctor）、`--out <dir>`（build）、`--out-file <zip>`（pack）、
@@ -40,20 +40,32 @@ export default {
 };
 ```
 
-构建后 `manifest.json` 的入口会被改写为 `ui/<viewId>.js` 与 `backend/index.mjs`，
-因此安装目录里只有运行所需文件。
+构建后 `manifest.json` 的入口会被改写为 `ui/<viewId>/index.js`（可带 `chunks/`）与
+`backend/index.mjs`，因此安装目录里只有运行所需文件。
+
+### 输出安全
+
+- 输出目录**不能**是项目根或祖先；`--out .` / `--out ..` 会被拒绝。
+- 覆盖已存在目录时，目录必须为空或带 `.hoshineko-build.json`（本 CLI 写出的 marker），
+  否则拒绝——不会删除无法识别的目录。
+- 产物里不允许符号链接/特殊文件（宿主安装器同样拒绝）；`files` 不能覆盖 `ui/`、`backend/`、`manifest.json`。
+- 构建先落到唯一临时目录；提升时把旧 `dist/` 改名为备份，失败会回滚。
+  这是「编译失败保留旧产物 + 换目录失败可回滚」，不是跨文件系统的绝对原子替换。
 
 ## UI 运行时约束（为什么不重复 React/Material）
 
 插件 UI 与宿主同 realm。构建器把 `react`、`react-dom/client`、`react/jsx-runtime`
-alias 到延迟读取宿主 `api.React` / `api.createRoot` 的垫片；生成的 `mount()` 包装在
-调用前注入 api。
+alias 到宿主 `api.React` / `api.createRoot` 的绑定；**作者模块由入口动态 import**，
+所以 `createContext` / `memo` / `forwardRef` 等模块级初始化在 runtime 注入之后执行，可正常使用。
 
-- `import { useState } from 'react'` 可用（自动 JSX 也可用）。
+- `import { useState } from 'react'`、自动 JSX、`Fragment` / `StrictMode` / `Suspense` 均为宿主真实值。
+- 支持两种入口：`export function mount(container, api)` 或 `export default` 组件
+  （`memo()` 包装的对象也算）。
 - `import '@material/web/...'`、`lit`、`@akiharahoshina/hoshineko-explorer-ui` 会**构建失败**：
   组件从 `api.ui` 取（`const { Button } = api.ui`）。
-- 显式 `import { Fragment } from 'react'` 与类组件（`extends React.Component`）不支持；
-  用 `<>...</>` 或函数组件。
+- `import './x.css'` 会**构建失败**（样式请用内联 style 或自建 `<style>`，避免泄漏到宿主）。
+- 在 `mount()` 之前创建 JSX 元素/调用 hook 仍会抛「运行时尚未初始化」；模块级
+  `createContext`/`memo` 等配置调用是安全的（入口会在 runtime 注入后才 import 作者模块）。
 
 ## 后端约束
 
@@ -63,9 +75,13 @@ alias 到延迟读取宿主 `api.React` / `api.createRoot` 的垫片；生成的
 
 ## 可复现打包（当前范围）
 
-- 文件按路径排序，统一固定 mtime（2000-01-01Z），`zip -X` 去掉额外字段。
-- `integrity.json` 记录每个文件的 `size/mode/sha256`（不含自身）。
-- 同样的输入两次 `pack` 应得到相同 SHA-256（测试守护）。
+- `dist/` 里会带 `.hoshineko-build.json`（覆盖保护的 marker）；`pack` 不会把它打进安装包。
+- 文件按路径排序、权限归一（普通文件 0644，native 后端 0755）、固定 mtime（2000-01-01Z）、
+  `zip -X`，调用 zip 时只保留 PATH/TZ/LANG 环境。
+- `integrity.json` 记录每个文件的 `size/mode/sha256`（不含自身与 marker）。
+- 归档条目必须与预期文件集合完全一致；根目录必须有 `manifest.json`。
+- **同一工具链、同一平台**下同输入应得到相同 SHA-256（测试守护）；不承诺不同 `zip`
+  版本之间字节一致。
 
 **不等于安装器校验**：用户可以手工造 zip；严格解压、限额、路径/链接检查属 P0-C。
 签名与市场信任链不在本阶段。

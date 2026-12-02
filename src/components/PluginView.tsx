@@ -60,6 +60,11 @@ function createHostActiveStore(): { set: (active: boolean) => void; useHostActiv
   };
 }
 
+/** 设置 shadow 的 adoptedStyleSheets（封装成函数，避免 effect 里直接改 ref 派生的值） */
+function adoptSheets(shadow: ShadowRoot, sheets: CSSStyleSheet[]): void {
+  shadow.adoptedStyleSheets = sheets;
+}
+
 /** 把当前文档上的主题变量复制到 shadow host（跨边界继承的兜底） */
 function applyThemeTokens(host: HTMLElement): void {
   const computed = getComputedStyle(document.documentElement);
@@ -108,7 +113,6 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
     let cancelled = false;
     cleanupRef.current?.();
     cleanupRef.current = null;
-    host.innerHTML = '';
     queueMicrotask(() => { if (!cancelled) setError(null); });
 
     const info = plugins?.find((p) => p.manifest.id === parsed.pluginId);
@@ -126,8 +130,10 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
       return () => { cancelled = true; };
     }
 
-    // shadow root + 基础样式
-    const shadow = host.attachShadow({ mode: 'open' });
+    // shadow root + 基础样式；effect 可能因插件列表更新重跑，必须复用已有 shadow
+    // （Element.attachShadow 二次调用会抛 NotSupportedError）
+    const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+    shadow.replaceChildren();
     applyThemeTokens(host);
     // 主题变量在 <style id="app-theme"> / 根元素上变化时重算一次
     const themeObserver = new MutationObserver(() => applyThemeTokens(host));
@@ -135,7 +141,7 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
     const sheets: CSSStyleSheet[] = [];
     if (uiBaseStyles) sheets.push(uiBaseStyles);
     if (typescaleStyleSheet) sheets.push(typescaleStyleSheet);
-    shadow.adoptedStyleSheets = sheets;
+    adoptSheets(shadow, sheets);
     const mountPoint = document.createElement('div');
     mountPoint.style.cssText = 'display:block;min-height:100%;padding:16px;box-sizing:border-box;';
     shadow.appendChild(mountPoint);
@@ -205,7 +211,8 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
       cleanupRef.current = null;
       themeObserver.disconnect();
       root?.unmount();
-      host.innerHTML = '';
+      mountPoint.remove();
+      adoptSheets(shadow, []);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- parsed 每次渲染新对象；按 id/view 变化重建
   }, [parsed?.pluginId, parsed?.viewId, plugins, tick]);

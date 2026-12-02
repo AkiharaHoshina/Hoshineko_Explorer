@@ -1,5 +1,17 @@
 # 更新日志
 
+## v5.2.1004 — 插件 P0-B 评审加固（SDK 生命周期 / CLI 输出安全 / UI 预设）
+
+- 版本号升至 `5.2.1004`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1004.AppImage` / `HoshinekoFM-5.2.1004-size.AppImage`。
+
+- **CLI 输出安全**：`build --out` 拒绝项目根/祖先；覆盖已有目录要求空目录或 `.hoshineko-build.json` marker（不再无条件 `rm -rf`）；唯一临时目录 + 旧产物备份/回滚；拒绝符号链接/特殊文件；`files` 不能覆盖 `ui/`、`backend/`、`manifest.json`。
+- **UI 预设修正**：入口改为**动态 import 作者模块**（runtime 注入后才求值），`createContext`/`memo`/`forwardRef` 等模块级调用可用；`react` 导出改为宿主真实值（`Fragment`/`StrictMode`/`Suspense`/`Children`/`version` 不再是函数包装）；支持 `export default` 组件（含 `memo()` 返回值）；`import './x.css'` 明确构建失败。
+- **SDK 生命周期/并发**：RPC dispatch 增加最终错误边界（处理完成前断连不再产生未处理拒绝）；`error.data` 不可序列化时自动丢弃；数字 id 与字符串 id 严格区分；UI 直连未认证连接不进入 `emitDirect` 广播集合且有 10s 期限；`plugin/shutdown` / SIGTERM / 宿主断连共用有界停机路径（默认 2s）且宿主断连也执行 `onShutdown`；启动失败结算 `ready`/`closed`，停止期间取消连接重试；文件/配置回调支持 async 并捕获拒绝；假宿主在「连接前崩溃/不连接」时限时失败并带输出。
+- **宿主修复**：`host/config.set` 的 `event/configChanged` 只发给目标插件（此前广播会让其他插件写入错误快照）；`host/config.get` 缺失键返回 `null`（`undefined` 会丢 result）；`PluginView` 复用已有 shadow root（插件列表/状态变化导致 effect 重跑时二次 `attachShadow` 会崩）。
+- **契约**：`initializeParams.config` 标明为设置项短键；`configChangedEvent` 增加 `anyOf`；`host/config.get` 缺失值为 `null`。
+- **测试**：SDK 36 例、CLI 10 例；真实宿主回归 129/131/132 + CLI 产物（模块级 React API / default-only / 后端 RPC）全绿；`pack` 两次 SHA-256 仍一致。
+
 ## v5.2.1003 — 插件 P0-B：CLI 与官方 UI 运行时预设
 
 - 版本号升至 `5.2.1003`；AppImage 产物名变为

@@ -45,13 +45,36 @@ export class RpcError extends Error {
  * @returns {{ code: number, message: string, data?: unknown }} 错误对象。
  */
 function toRpcErrorObject(error) {
+  /** @type {{ code: number, message: string, data?: unknown }} */
+  let result;
   if (error instanceof RpcError) {
-    return error.data === undefined
+    result = error.data === undefined
       ? { code: error.code, message: error.message }
       : { code: error.code, message: error.message, data: error.data };
+  } else if (error instanceof Error) {
+    result = { code: RPC_ERROR_CODES.INTERNAL, message: error.message };
+  } else {
+    result = { code: RPC_ERROR_CODES.INTERNAL, message: String(error) };
   }
-  if (error instanceof Error) return { code: RPC_ERROR_CODES.INTERNAL, message: error.message };
-  return { code: RPC_ERROR_CODES.INTERNAL, message: String(error) };
+  // data 可能含 BigInt / 循环引用；不能让「编码错误响应」本身再抛错
+  if (result.data !== undefined) {
+    try {
+      JSON.stringify(result.data);
+    } catch {
+      delete result.data;
+    }
+  }
+  return result;
+}
+
+/**
+ * pending 的键：严格区分数字 id 与字符串 id（`1` ≠ `"1"`）。
+ *
+ * @param {unknown} id - JSON-RPC id。
+ * @returns {string} Map 键。
+ */
+function idKey(id) {
+  return `${typeof id === 'number' ? 'n' : 's'}:${String(id)}`;
 }
 
 /**
@@ -106,7 +129,12 @@ export class RpcPeer {
       this.close(/** @type {Error} */ (error));
       return;
     }
-    for (const message of messages) void this.#dispatch(message);
+    for (const message of messages) {
+      void this.#dispatch(message).catch((error) => {
+        this.onError(/** @type {Error} */ (error));
+        this.close(/** @type {Error} */ (error));
+      });
+    }
   }
 
   /**
@@ -127,10 +155,10 @@ export class RpcPeer {
       }
       try {
         const result = await this.handler(msg.method, msg.params);
-        this.#send({ jsonrpc: '2.0', id, result: result === undefined ? null : result });
+        this.#trySend({ jsonrpc: '2.0', id, result: result === undefined ? null : result });
       } catch (error) {
         if (!(error instanceof RpcError)) this.onError(/** @type {Error} */ (error));
-        this.#send({ jsonrpc: '2.0', id, error: toRpcErrorObject(error) });
+        this.#trySend({ jsonrpc: '2.0', id, error: toRpcErrorObject(error) });
       }
       return;
     }
@@ -147,23 +175,23 @@ export class RpcPeer {
 
     // 3) 对端响应（只有 id）
     if (msg.id === undefined) return;
-    const entry = this.pending.get(String(msg.id));
+    const entry = this.pending.get(idKey(msg.id));
     if (!entry) return;
     const hasError = msg.error !== undefined && msg.error !== null;
     const hasResult = Object.prototype.hasOwnProperty.call(msg, 'result');
     if (hasError && hasResult) {
-      this.pending.delete(String(msg.id));
+      this.pending.delete(idKey(msg.id));
       clearTimeout(entry.timer);
       entry.reject(new RpcError(RPC_ERROR_CODES.INTERNAL, '响应同时包含 result 和 error'));
       return;
     }
     if (!hasError && !hasResult) {
-      this.pending.delete(String(msg.id));
+      this.pending.delete(idKey(msg.id));
       clearTimeout(entry.timer);
       entry.reject(new RpcError(RPC_ERROR_CODES.INTERNAL, '响应缺少 result/error'));
       return;
     }
-    this.pending.delete(String(msg.id));
+    this.pending.delete(idKey(msg.id));
     clearTimeout(entry.timer);
     if (hasError) {
       const error = /** @type {{ code?: unknown, message?: unknown, data?: unknown }} */ (msg.error);
@@ -175,14 +203,20 @@ export class RpcPeer {
   }
 
   /**
-   * 发送原始消息；已关闭或写失败时抛错。
+   * 发送原始消息；失败时关闭连接（不抛出，避免调用方产生未处理拒绝）。
    *
    * @param {Record<string, unknown>} value - JSON-RPC 消息。
-   * @throws {Error} 连接已关闭或编码失败。
+   * @returns {boolean} 是否写入成功。
    */
-  #send(value) {
-    if (this.closed || this.socket.destroyed) throw new Error('插件连接已关闭');
-    this.socket.write(encodeFrame(value));
+  #trySend(value) {
+    if (this.closed || this.socket.destroyed) return false;
+    try {
+      this.socket.write(encodeFrame(value));
+      return true;
+    } catch (error) {
+      this.close(/** @type {Error} */ (error));
+      return false;
+    }
   }
 
   /**
@@ -199,16 +233,14 @@ export class RpcPeer {
     const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(String(id));
+        this.pending.delete(idKey(id));
         reject(new RpcError(RPC_ERROR_CODES.INTERNAL, `请求超时：${method}`));
       }, timeoutMs);
-      this.pending.set(String(id), { resolve, reject, timer });
-      try {
-        this.#send({ jsonrpc: '2.0', id, method, params });
-      } catch (error) {
+      this.pending.set(idKey(id), { resolve, reject, timer });
+      if (!this.#trySend({ jsonrpc: '2.0', id, method, params })) {
         clearTimeout(timer);
-        this.pending.delete(String(id));
-        reject(/** @type {Error} */ (error));
+        this.pending.delete(idKey(id));
+        reject(new Error('插件连接已关闭'));
       }
     });
   }
@@ -221,7 +253,7 @@ export class RpcPeer {
    * @throws {Error} 连接已关闭或编码失败。
    */
   notify(method, params) {
-    this.#send({ jsonrpc: '2.0', method, params });
+    this.#trySend({ jsonrpc: '2.0', method, params });
   }
 
   /**

@@ -4,6 +4,7 @@
  * 覆盖握手、激活、RPC、错误码、配置读写、通知、fs.watch → fileChanged、
  * UI 直连方法与 `emitDirect` 推送、shutdown。
  */
+import fs from 'node:fs';
 import { createServer, RpcError } from '../../src/index.js';
 
 const server = createServer({
@@ -34,6 +35,8 @@ const server = createServer({
     configSet: (params) => server.api.setConfig(params.key, params.value),
     /** 宿主通知。 */
     notify: (params) => server.api.notify({ title: 'T', message: params.message }),
+    /** 向已认证的 UI 直连客户端广播，返回连接数。 */
+    broadcast: (params, ctx) => ctx.emitDirect('ui/beat', { at: Date.now() }),
   },
   uiMethods: {
     /** 直连回声。 */
@@ -55,6 +58,15 @@ const server = createServer({
   },
   onConfigChanged(event, ctx) {
     ctx.emit({ type: 'configChanged', key: event.key ?? null, value: event.value ?? null });
+  },
+  onShutdown() {
+    // 宿主断连/停机时也必须执行（测试用外部 marker 文件断言）
+    const marker = process.env.SHUTDOWN_MARKER;
+    if (marker) {
+      try {
+        fs.writeFileSync(marker, 'shutdown');
+      } catch { /* 忽略 */ }
+    }
   },
 });
 

@@ -41,6 +41,7 @@ import { RPC_ERROR_CODES, RpcError, RpcPeer } from './rpc.js';
  * @property {Promise<{ methods: string[], [key: string]: unknown }>} ready - 握手结果。
  * @property {Promise<{ code: number | null, signal: string | null }>} exited - 后端退出结果。
  * @property {string} dataDir - 临时数据目录（可直接读写触发 watch）。
+ * @property {string} uiSocketPath - UI 直连 socket 路径（测试认证/广播用）。
  * @property {string} pluginId - 插件 id。
  * @property {unknown[]} events - 收到的 `plugin/ui.message` 载荷。
  * @property {string[]} logs - 收到的 `host/log` 消息。
@@ -51,6 +52,7 @@ import { RPC_ERROR_CODES, RpcError, RpcPeer } from './rpc.js';
  * @property {(predicate: (payload: any) => boolean, options?: { timeoutMs?: number }) => Promise<any>} waitForEvent - 等待 UI 消息。
  * @property {(options?: { token?: string, timeoutMs?: number }) => Promise<TestUiClient>} connectUi - 连接 UI 直连 socket。
  * @property {(options?: { timeoutMs?: number }) => Promise<{ code: number | null, signal: string | null }>} stop - 发 shutdown 并等待退出。
+ * @property {(options?: { timeoutMs?: number }) => Promise<{ code: number | null, signal: string | null }>} dropConnection - 只断开 UDS（模拟宿主崩溃），等待后端退出。
  * @property {() => void} kill - 强制结束并清理。
  */
 
@@ -99,7 +101,6 @@ export async function createTestHost(options) {
     server.once('error', reject);
     server.listen(socketPath, resolve);
   });
-  const connection = new Promise((resolve) => server.once('connection', resolve));
 
   const child = spawn(process.execPath, [path.resolve(cwd, options.entry)], {
     cwd,
@@ -121,7 +122,42 @@ export async function createTestHost(options) {
   child.stderr?.on('data', (chunk) => { stderr += chunk.toString('utf-8'); });
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
 
-  const socket = await connection;
+  /** 连接前崩溃/超时必须立刻失败，不能永久等待（否则测试挂死）。 */
+  const connection = new Promise((resolve, reject) => {
+    let settled = false;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    timer = setTimeout(() => {
+      finish(reject, new Error(`后端在 ${timeoutMs}ms 内未连接宿主`));
+    }, timeoutMs);
+    timer.unref?.();
+    server.once('connection', (value) => finish(resolve, value));
+    child.once('exit', (code, signal) => {
+      finish(reject, new Error(`后端在连接前退出（code=${code ?? '-'}, signal=${signal ?? '-'}）`));
+    });
+    child.once('error', (error) => finish(reject, error));
+  });
+
+  /** @type {import('node:net').Socket} */
+  let socket;
+  try {
+    socket = await connection;
+  } catch (error) {
+    try { child.kill('SIGKILL'); } catch { /* 忽略 */ }
+    try {
+      server.closeAllConnections?.();
+      server.close();
+    } catch { /* 忽略 */ }
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message}\n--- 后端输出 ---\n${stderr}`);
+  }
   const peer = new RpcPeer(socket, async (method, params) => {
     const p = /** @type {Record<string, any>} */ (params && typeof params === 'object' ? params : {});
     switch (method) {
@@ -227,6 +263,7 @@ export async function createTestHost(options) {
     exited,
     dataDir,
     pluginId,
+    uiSocketPath,
     events,
     logs,
     notifications,
@@ -256,6 +293,18 @@ export async function createTestHost(options) {
     },
     async connectUi(uiOptions = {}) {
       return connectUi(uiSocketPath, uiOptions.token ?? uiToken, uiOptions.timeoutMs ?? timeoutMs);
+    },
+    async dropConnection(dropOptions = {}) {
+      if (cleaned) return { code: null, signal: null };
+      try {
+        peer.close(new Error('test disconnect'));
+      } catch { /* 已断开 */ }
+      const waitMs = dropOptions.timeoutMs ?? 3000;
+      const result = await Promise.race([exited, delay(waitMs).then(() => null)]);
+      const exit = result ?? { code: null, signal: 'TIMEOUT' };
+      if (!result) child.kill('SIGKILL');
+      cleanup();
+      return exit;
     },
     async stop(stopOptions = {}) {
       if (!cleaned) {

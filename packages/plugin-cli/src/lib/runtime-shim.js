@@ -2,15 +2,14 @@
  * 官方 UI 运行时 shim（esbuild 插件）。
  *
  * 插件 UI 与宿主同 realm，**不能自带 React / Material**：
- * - `react`、`react-dom/client`、`react/jsx-runtime` 被 alias 到延迟读取宿主实例的垫片；
- *   宿主实例由生成的 `mount()` 包装在调用前注入。
- * - `@material/web`、`lit`、UI 包被直接拒绝，组件从 `api.ui` 取。
+ * - `react`、`react-dom/client`、`react/jsx-runtime` 被 alias 到宿主实例的薄绑定；
+ * - 作者模块由入口用**动态 import** 加载（见 `build-ui.js`），保证本文件与作者模块
+ *   在 `setRuntime(api)` 之后才求值，因此模块级 `createContext` / `memo` 可用；
+ * - `@material/web`、`lit`、UI 包、CSS 直接拒绝（组件从 `api.ui` 取）。
  *
- * 限制：`import { Fragment } from 'react'` 的显式 Fragment 不是宿主 Fragment 本体
- * （自动 JSX 转型使用本文件里的哨兵，正常工作）；类组件继承 `React.Component` 不可用。
+ * 仍然不支持：`import './x.css'`（样式请用内联 style 或 `<style>`），
+ * 以及在真正挂载前就调用 React API 的副作用代码。
  */
-
-/** 虚拟模块命名空间。 */
 const NS = 'hoshineko-runtime';
 
 /** 运行时上下文模块：保存宿主注入的 api。 */
@@ -21,80 +20,73 @@ export function setRuntime(api) {
 }
 export function getRuntime() {
   if (!runtime) {
-    throw new Error('插件运行时尚未初始化：请在 mount(container, api) 内调用 React / api.ui');
+    throw new Error('插件运行时尚未初始化：请在 mount(container, api) 内使用 React / api.ui');
   }
   return runtime;
 }
 `;
 
-/** 供 `react` 默认导入使用：属性访问与调用都延迟到渲染时。 */
+/**
+ * `react`：在模块求值时就取宿主实例（此时 runtime 已注入）。
+ *
+ * 导出的是真实值，不是函数包装：`Children` 是对象、`version` 是字符串、
+ * `StrictMode`/`Suspense`/`Fragment` 是 React 本体，可作为 JSX 类型使用。
+ */
 const REACT_MODULE = `
 import { getRuntime } from '@hoshineko/plugin-runtime';
 
-const react = () => getRuntime().React;
+const React = getRuntime().React;
 
-export default new Proxy(function reactProxy() {}, {
-  get(_target, prop) {
-    return react()[prop];
-  },
-  apply(_target, _thisArg, args) {
-    return react()(...args);
-  },
-});
-
-const wrap = (name) => (...args) => react()[name](...args);
-
-export const Children = wrap('Children');
-export const Component = wrap('Component');
-export const Fragment = wrap('Fragment');
-export const PureComponent = wrap('PureComponent');
-export const StrictMode = wrap('StrictMode');
-export const Suspense = wrap('Suspense');
-export const cloneElement = wrap('cloneElement');
-export const createContext = wrap('createContext');
-export const createElement = wrap('createElement');
-export const createRef = wrap('createRef');
-export const forwardRef = wrap('forwardRef');
-export const isValidElement = wrap('isValidElement');
-export const lazy = wrap('lazy');
-export const memo = wrap('memo');
-export const startTransition = wrap('startTransition');
-export const use = wrap('use');
-export const useCallback = wrap('useCallback');
-export const useContext = wrap('useContext');
-export const useDebugValue = wrap('useDebugValue');
-export const useDeferredValue = wrap('useDeferredValue');
-export const useEffect = wrap('useEffect');
-export const useId = wrap('useId');
-export const useImperativeHandle = wrap('useImperativeHandle');
-export const useInsertionEffect = wrap('useInsertionEffect');
-export const useLayoutEffect = wrap('useLayoutEffect');
-export const useMemo = wrap('useMemo');
-export const useOptimistic = wrap('useOptimistic');
-export const useReducer = wrap('useReducer');
-export const useRef = wrap('useRef');
-export const useState = wrap('useState');
-export const useSyncExternalStore = wrap('useSyncExternalStore');
-export const useTransition = wrap('useTransition');
-export const version = wrap('version');
+export default React;
+export const Children = React.Children;
+export const Component = React.Component;
+export const Fragment = React.Fragment;
+export const Profiler = React.Profiler;
+export const PureComponent = React.PureComponent;
+export const StrictMode = React.StrictMode;
+export const Suspense = React.Suspense;
+export const cloneElement = React.cloneElement;
+export const createContext = React.createContext;
+export const createElement = React.createElement;
+export const createRef = React.createRef;
+export const forwardRef = React.forwardRef;
+export const isValidElement = React.isValidElement;
+export const lazy = React.lazy;
+export const memo = React.memo;
+export const startTransition = React.startTransition;
+export const use = React.use;
+export const useCallback = React.useCallback;
+export const useContext = React.useContext;
+export const useDebugValue = React.useDebugValue;
+export const useDeferredValue = React.useDeferredValue;
+export const useEffect = React.useEffect;
+export const useId = React.useId;
+export const useImperativeHandle = React.useImperativeHandle;
+export const useInsertionEffect = React.useInsertionEffect;
+export const useLayoutEffect = React.useLayoutEffect;
+export const useMemo = React.useMemo;
+export const useOptimistic = React.useOptimistic;
+export const useReducer = React.useReducer;
+export const useRef = React.useRef;
+export const useState = React.useState;
+export const useSyncExternalStore = React.useSyncExternalStore;
+export const useTransition = React.useTransition;
+export const version = React.version;
 `;
 
-/** `react/jsx-runtime`：自动 JSX 转型；Fragment 用哨兵再换成宿主 Fragment。 */
+/** `react/jsx-runtime`：自动 JSX 转型（真实 Fragment 身份）。 */
 const JSX_RUNTIME_MODULE = `
 import { getRuntime } from '@hoshineko/plugin-runtime';
 
-export const Fragment = Symbol.for('hoshineko.react.fragment');
+const React = getRuntime().React;
 
-function create(type, props, key) {
-  const React = getRuntime().React;
-  const realType = type === Fragment ? React.Fragment : type;
-  const finalProps = key === undefined ? props : { ...props, key };
-  return React.createElement(realType, finalProps);
+export const Fragment = React.Fragment;
+
+export function jsx(type, props, key) {
+  return React.createElement(type, key === undefined ? props : { ...props, key });
 }
-
-export function jsx(type, props, key) { return create(type, props, key); }
-export function jsxs(type, props, key) { return create(type, props, key); }
-export function jsxDEV(type, props, key) { return create(type, props, key); }
+export const jsxs = jsx;
+export const jsxDEV = jsx;
 `;
 
 /** `react-dom/client`：只代理宿主提供的 createRoot。 */
@@ -143,6 +135,12 @@ export function runtimeShimPlugin() {
       }));
       build.onResolve({ filter: /^@akiharahoshina\/hoshineko-explorer-ui(\/.*)?$/ }, (args) => ({
         errors: [{ text: `禁止打包 ${args.path}：宿主 UI 包请从 api.ui 取（const { Button } = api.ui）。` }],
+      }));
+      build.onResolve({ filter: /\.(css|scss|sass|less)$/ }, (args) => ({
+        errors: [{
+          text: `暂不支持 import 样式文件（${args.path}）：插件样式请用内联 style 或自建 <style>（Shadow DOM 内），`
+            + '避免样式泄漏到宿主。',
+        }],
       }));
 
       build.onLoad({ filter: /.*/, namespace: NS }, (args) => ({

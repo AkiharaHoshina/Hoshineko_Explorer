@@ -80,7 +80,7 @@
         "pluginId": { "type": "string" },
         "instanceId": { "type": "string", "description": "本次启动实例；重连/重订阅用它区分旧连接" },
         "locale": { "type": "string" },
-        "config": { "type": "object", "description": "插件配置快照（键为 plugins.<id>.<setting> 的设置项）" },
+        "config": { "type": "object", "description": "插件配置快照：键是 manifest 设置项的短 id（如 greeting），不是 plugins.<id>.* 全键" },
         "permissions": { "type": "array", "items": { "type": "string" } }
       }
     },
@@ -107,9 +107,13 @@
       }
     },
     "configChangedEvent": {
-      "description": "配置变更：单键变化 `{ key, value }`（host/config.set 触发），或整份快照 `{ config }`（激活后宿主广播）。至少含其中一组。",
+      "description": "配置变更：单键变化 `{ key, value }`（host/config.set 触发，只发给目标插件），或整份快照 `{ config }`（激活后宿主广播）。至少含其中一组。",
       "type": "object",
       "additionalProperties": true,
+      "anyOf": [
+        { "required": ["config"] },
+        { "required": ["key"] }
+      ],
       "properties": {
         "key": { "type": "string" },
         "value": { "$ref": "#/$defs/jsonValue" },

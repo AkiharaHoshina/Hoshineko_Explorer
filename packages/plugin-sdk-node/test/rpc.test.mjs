@@ -1,5 +1,5 @@
 /**
- * JSON-RPC 对端测试：双向请求、错误透传、字符串 id、非法响应、断线清理。
+ * JSON-RPC 对端测试：双向请求、错误透传、id 类型、非法响应、断线清理。
  */
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -86,19 +86,6 @@ test('普通异常归为 -32603', async (t) => {
   });
 });
 
-test('接受字符串 id 的响应', async (t) => {
-  const pair = await createSocketPair();
-  t.after(() => pair.close());
-  // 手工响应：把数字 id 转成字符串回传
-  pair.b.on('data', (chunk) => {
-    const length = chunk.readUInt32BE(0);
-    const request = JSON.parse(chunk.subarray(4, 4 + length).toString('utf-8'));
-    pair.b.write(encodeFrame({ jsonrpc: '2.0', id: String(request.id), result: 'ok' }));
-  });
-  const client = new RpcPeer(pair.a, () => null);
-  assert.equal(await client.request('x'), 'ok');
-});
-
 test('同时含 result 与 error 的响应被拒绝', async (t) => {
   const pair = await createSocketPair();
   t.after(() => pair.close());
@@ -130,6 +117,59 @@ test('请求超时错误码为 -32603', async (t) => {
   await assert.rejects(() => client.request('slow', undefined, { timeoutMs: 30 }), (error) => {
     assert.equal(error.code, RPC_ERROR_CODES.INTERNAL);
     assert.match(error.message, /请求超时：slow/);
+    return true;
+  });
+});
+
+
+test('数字 id 与字符串 id 不互相匹配', async (t) => {
+  const pair = await createSocketPair();
+  t.after(() => pair.close());
+  pair.b.on('data', (chunk) => {
+    const length = chunk.readUInt32BE(0);
+    const request = JSON.parse(chunk.subarray(4, 4 + length).toString('utf-8'));
+    // 故意把数字 id 变成字符串回传：严格实现应视为不匹配
+    pair.b.write(encodeFrame({ jsonrpc: '2.0', id: String(request.id), result: 'wrong' }));
+  });
+  const client = new RpcPeer(pair.a, () => null);
+  await assert.rejects(
+    () => client.request('x', undefined, { timeoutMs: 100 }),
+    /请求超时：x/,
+  );
+});
+
+test('处理完成前断连不产生未处理拒绝', async (t) => {
+  /** @type {unknown[]} */
+  const unhandled = [];
+  const onUnhandled = (error) => unhandled.push(error);
+  process.on('unhandledRejection', onUnhandled);
+  const pair = await createSocketPair();
+  try {
+    new RpcPeer(pair.b, () => delay(50).then(() => ({ ok: true })));
+    const client = new RpcPeer(pair.a, () => null);
+    const pending = client.request('slow', undefined, { timeoutMs: 1000 });
+    await delay(10);
+    pair.a.destroy();
+    await assert.rejects(() => pending);
+    await delay(150);
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    pair.close();
+  }
+});
+
+test('error.data 不可序列化时自动丢弃，不影响错误响应', async (t) => {
+  const pair = await createSocketPair();
+  t.after(() => pair.close());
+  new RpcPeer(pair.b, () => {
+    throw new RpcError(RPC_ERROR_CODES.INTERNAL, '带坏 data', { big: 1n });
+  });
+  const client = new RpcPeer(pair.a, () => null);
+  await assert.rejects(() => client.request('x'), (error) => {
+    assert.equal(error.code, RPC_ERROR_CODES.INTERNAL);
+    assert.equal(error.message, '带坏 data');
+    assert.equal(error.data, undefined);
     return true;
   });
 });

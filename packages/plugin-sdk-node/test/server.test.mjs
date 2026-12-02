@@ -4,9 +4,13 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createServer } from '../src/index.js';
+import { FrameDecoder } from '../src/framing.js';
 import { createTestHost } from '../src/testing.js';
 
 const FIXTURE = path.resolve(import.meta.dirname, 'fixtures/backend.mjs');
@@ -111,9 +115,81 @@ test('SDK 后端端到端', async (t) => {
     });
   });
 
+  await t.test('未认证 UI 连接收不到广播', async () => {
+    const raw = net.connect(host.uiSocketPath);
+    /** @type {unknown[]} */
+    const received = [];
+    const decoder = new FrameDecoder();
+    raw.on('data', (chunk) => received.push(...decoder.push(chunk)));
+    await new Promise((resolve) => raw.once('connect', resolve));
+
+    await host.request('broadcast');
+    await delay(200);
+    assert.deepEqual(received, [], '未认证连接不应收到 ui/beat');
+
+    const ui = await host.connectUi();
+    /** @type {Promise<unknown>} */
+    const beat = new Promise((resolve) => {
+      ui.onEvent((method, params) => {
+        if (method === 'ui/beat') resolve(params);
+      });
+    });
+    await host.request('broadcast');
+    assert.ok(await beat, '已认证连接应收到 ui/beat');
+    ui.close();
+    raw.destroy();
+  });
+
   await t.test('shutdown 正常退出', async () => {
     const exit = await host.stop();
     assert.equal(exit.code, 0, `stderr/stdout：\n${host.output}`);
   });
   await delay(10);
+});
+
+
+test('宿主直接断开连接时仍执行 onShutdown（有界停机）', async () => {
+  const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-shutdown-')), 'marker.txt');
+  const host = await createTestHost({
+    entry: FIXTURE,
+    pluginId: 'dev.e2e.sdk-close',
+    timeoutMs: 5000,
+    env: { SHUTDOWN_MARKER: marker },
+  });
+  await host.ready;
+  const exit = await host.dropConnection();
+  assert.equal(exit.code, 0);
+  assert.equal(fs.readFileSync(marker, 'utf-8'), 'shutdown');
+});
+
+test('启动失败会结算 ready/closed，且不会永久挂起', async () => {
+  const missing = path.join(os.tmpdir(), `hoshineko-missing-${Date.now()}`, 'host.sock');
+  const server = createServer({
+    socketPath: missing,
+    pluginId: 'dev.e2e.no-host',
+    token: 't',
+    exitOnShutdown: false,
+    exitOnHostClose: false,
+    connectRetries: 2,
+    connectRetryDelayMs: 10,
+    logger: () => {},
+  });
+  await assert.rejects(() => server.start(), /无法连接宿主/);
+  await server.closed;
+  // 实例不可重启：第二次 start 立即以同一个错误失败，而不是永久等待握手
+  await assert.rejects(() => server.start(), /无法连接宿主/);
+});
+
+test('假宿主：后端连接前崩溃时限时失败并带输出', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-bad-backend-'));
+  const entry = path.join(dir, 'bad.mjs');
+  fs.writeFileSync(entry, "console.error('boom-before-connect'); process.exit(3);\n");
+  await assert.rejects(
+    () => createTestHost({ entry, pluginId: 'dev.e2e.bad', timeoutMs: 1000 }),
+    (error) => {
+      assert.match(error.message, /连接前退出|未连接宿主/);
+      assert.match(error.message, /boom-before-connect/);
+      return true;
+    },
+  );
 });

@@ -228,7 +228,8 @@ export class PluginHost {
     const full = `plugins.${id}.${settingId}`;
     const error = this.opts.setConfigValue(full, value);
     if (error) return error;
-    this.broadcastEvent('event/configChanged', { key: settingId, value });
+    // 只通知目标插件：短键 `{key,value}` 没有 pluginId，广播会给别的插件写入错误快照
+    this.runtimes.get(id)?.peer?.notify('event/configChanged', { key: settingId, value });
     this.opts.onChange();
     return null;
   }
@@ -346,12 +347,6 @@ export class PluginHost {
   }
 
   /** 向所有运行中的插件广播事件 */
-  broadcastEvent(method: string, params: unknown): void {
-    for (const runtime of this.runtimes.values()) {
-      runtime.peer?.notify(method, params);
-    }
-  }
-
   /** 停止所有插件并清理 socket（退出用） */
   stopAll(): void {
     for (const id of [...this.runtimes.keys()]) this.stopPlugin(id);
@@ -632,7 +627,9 @@ export class PluginHost {
     }
     case 'host/config.get': {
       const key = typeof p.key === 'string' ? p.key : '';
-      return this.getConfig(id, key);
+      // 缺失且无 manifest 默认值时返回 null：JSON-RPC result 不能是 undefined
+      // （会被 JSON.stringify 丢掉 result，对端按非法响应拒绝）
+      return this.getConfig(id, key) ?? null;
     }
     case 'host/config.set': {
       const key = typeof p.key === 'string' ? p.key : '';

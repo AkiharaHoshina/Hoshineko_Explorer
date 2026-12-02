@@ -71,6 +71,8 @@ manifest 示意：
 | `exitOnShutdown` | `true` | shutdown 处理完后 `process.exit(0)` |
 | `exitOnHostClose` | `true` | 宿主连接断开后退出（宿主崩溃时避免孤儿进程） |
 | `requestTimeoutMs` | `5000` | 调用宿主的单次超时 |
+| `shutdownTimeoutMs` | `2000` | `onShutdown` 最长等待；超时仍继续清理并退出 |
+| `uiAuthTimeoutMs` | `10000` | UI 直连未认证连接的期限 |
 | `logger` | `stderr` | SDK 自身日志（插件日志请用 `ctx.log`，会带 `[plugin]` 前缀） |
 | `env` / `socketPath` / `token` … | 环境变量 | 测试用覆盖 |
 
@@ -87,7 +89,7 @@ manifest 示意：
 | `log(message)` | 写宿主日志（`host/log`，宿主终端显示） |
 | `notify({ title?, message })` | 宿主通知 |
 | `emit(payload)` | 推送 `plugin/ui.message` → 插件 UI `api.backend.onMessage` |
-| `emitDirect(method, params)` | 推送给所有已认证的 UI 直连客户端，返回连接数 |
+| `emitDirect(method, params)` | 推送给所有**已认证**的 UI 直连客户端，返回连接数（未认证连接收不到） |
 | `watch(path)` / `unwatch(path)` | 目录监听（需 `fs.read`；非递归；绝对路径） |
 | `getConfig(key)` / `setConfig(key, value)` | 读写本插件命名空间（`plugins.<id>.*`） |
 
@@ -128,10 +130,19 @@ await host.stop();                          // 发 shutdown 并等待退出
 
 本包自带测试：`pnpm --filter @hoshineko/plugin-sdk-node test`（`node --test`）。
 
+## 停机语义
+
+`plugin/shutdown`、SIGTERM/SIGINT、宿主连接断开**共用同一条有界停机路径**：调用一次
+`onShutdown`（最多 `shutdownTimeoutMs`），关闭 UI 直连与 UDS，结算 `closed`，再按
+`exitOnShutdown` / `exitOnHostClose` 退出。`start()` 失败会同时 reject `ready` 并 resolve
+`closed`；实例不可重启（再次 `start()` 返回同一个失败结果）。
+
 ## 已知限制
 
 - 只实现 Node 后端；Python/Go/Rust 见 P0-D。
 - 握手仍是「宿主先发 token」，SDK 只做校验；协议 v2 的 `transport/hello` 未实现
   （见 `docs/插件工具链设计.md` §4.2）。
-- 不自动重连；宿主断开即退出（由宿主重启后端）。
+- 不自动重连；宿主断开即走停机路径并退出（由宿主重启后端）。
 - 大文件不整体 base64 塞 JSON；4 MiB 帧上限硬约束。
+- 发送前只做 `JSON.stringify` 检查：`Date`/`Map`/非有限数字会被静默转换或丢字段，
+  SDK 不强制校验「严格 Json」；跨语言实现需要自行约束。

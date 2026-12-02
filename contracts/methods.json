@@ -96,7 +96,8 @@
         "$ref": "protocol.json#/$defs/jsonValue"
       },
       "since": "1.0.0",
-      "status": "implemented"
+      "status": "implemented",
+      "description": "缺失且 manifest 无默认值时返回 null（result 不允许是 undefined）。"
     },
     {
       "name": "host/config.set",

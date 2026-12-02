@@ -62,6 +62,8 @@ import { RPC_ERROR_CODES, RpcError, RpcPeer } from './rpc.js';
  * @property {boolean} [exitOnShutdown] - shutdown 后退出进程（默认 true）。
  * @property {boolean} [exitOnHostClose] - 宿主连接断开后退出进程（默认 true）。
  * @property {number} [requestTimeoutMs] - 请求宿主默认超时（默认 5000）。
+ * @property {number} [shutdownTimeoutMs] - `onShutdown` 最长等待（默认 2000；超时后仍清理退出）。
+ * @property {number} [uiAuthTimeoutMs] - UI 直连未认证连接的期限（默认 10000）。
  * @property {(message: string) => void} [logger] - SDK 自身日志（默认写 stderr）。
  * @property {NodeJS.ProcessEnv} [env] - 环境变量覆盖（测试用）。
  * @property {string} [socketPath] - 覆盖 `HOSHINEKO_PLUGIN_SOCKET`。
@@ -101,14 +103,18 @@ export function createServer(options = {}) {
   const exitOnShutdown = options.exitOnShutdown ?? true;
   const exitOnHostClose = options.exitOnHostClose ?? true;
   const requestTimeoutMs = options.requestTimeoutMs ?? 5000;
+  const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 2000;
+  const uiAuthTimeoutMs = options.uiAuthTimeoutMs ?? 10_000;
   const logger = options.logger ?? ((message) => console.error(`[plugin-sdk] ${message}`));
 
   /** @type {RpcPeerType | null} 与宿主的连接 */
   let peer = null;
   /** @type {import('node:net').Server | null} UI 直连监听 */
   let uiServer = null;
-  /** @type {Set<RpcPeerType>} 已认证的 UI 直连客户端 */
-  const directPeers = new Set();
+  /** @type {Set<RpcPeerType>} 所有 UI 直连客户端（含未认证） */
+  const uiClients = new Set();
+  /** @type {Set<RpcPeerType>} 已认证的 UI 直连客户端（广播只发这里） */
+  const authedPeers = new Set();
   /** @type {null | { instanceId: string, apiVersion: string }} 握手结果 */
   let handshake = null;
   /** @type {string} 宿主语言 */
@@ -123,6 +129,8 @@ export function createServer(options = {}) {
   const ready = deferred();
   const closed = deferred();
   let started = false;
+  /** @type {Promise<PluginContext> | null} */
+  let startPromise = null;
 
   /**
    * 记录 SDK 内部错误；不吞掉，也不打断主流程。
@@ -193,9 +201,9 @@ export function createServer(options = {}) {
     },
     emitDirect(method, params) {
       let sent = 0;
-      for (const client of [...directPeers]) {
+      for (const client of [...authedPeers]) {
         if (client.closed) {
-          directPeers.delete(client);
+          authedPeers.delete(client);
           continue;
         }
         try {
@@ -294,7 +302,7 @@ export function createServer(options = {}) {
         ...(typeof p.eventType === 'string' ? { eventType: p.eventType } : {}),
       };
       try {
-        options.onFileChanged?.(event, api);
+        await options.onFileChanged?.(event, api);
       } catch (error) {
         report(error, 'onFileChanged');
       }
@@ -305,7 +313,7 @@ export function createServer(options = {}) {
       if (isPlainObject(p.config)) configSnapshot = { ...p.config };
       else if (typeof p.key === 'string') configSnapshot = { ...configSnapshot, [p.key]: p.value };
       try {
-        options.onConfigChanged?.({
+        await options.onConfigChanged?.({
           ...(typeof p.key === 'string' ? { key: p.key, value: p.value } : {}),
           config: { ...configSnapshot },
         }, api);
@@ -326,19 +334,19 @@ export function createServer(options = {}) {
   /**
    * 处理 UI 直连请求（首帧 `ui/initialize` 校验 token）。
    *
-   * @param {boolean} authedRef - 当前连接是否已认证（由调用方闭包维护）。
+   * @param {{ authed: boolean }} state - 当前连接状态（由调用方闭包维护）。
    * @param {string} method - 方法名。
    * @param {unknown} params - 参数。
    * @returns {Promise<unknown>} 结果。
    */
-  async function handleUiMessage(authedRef, method, params) {
+  async function handleUiMessage(state, method, params) {
     if (method === 'ui/initialize') {
       const token = isPlainObject(params) ? params.token : undefined;
       if (token !== uiToken) throw new RpcError(RPC_ERROR_CODES.AUTH, 'token 无效');
-      authedRef.value = true;
+      state.authed = true;
       return { ok: true, pluginId };
     }
-    if (!authedRef.value) throw new RpcError(RPC_ERROR_CODES.AUTH, '未认证');
+    if (!state.authed) throw new RpcError(RPC_ERROR_CODES.AUTH, '未认证');
     const name = method.startsWith('ui/') ? method.slice(3) : method;
     const handler = uiMethods[name];
     if (typeof handler !== 'function') throw new RpcError(RPC_ERROR_CODES.METHOD_NOT_FOUND, `未知方法：${method}`);
@@ -350,17 +358,30 @@ export function createServer(options = {}) {
   function startUiServer() {
     if (!uiSocketPath || !uiToken) return;
     uiServer = net.createServer((socket) => {
-      const authed = { value: false };
+      const state = { authed: false };
       const client = new RpcPeer(
         socket,
-        (method, params) => handleUiMessage(authed, method, params),
+        async (method, params) => {
+          const result = await handleUiMessage(state, method, params);
+          if (method === 'ui/initialize' && state.authed) authedPeers.add(client);
+          return result;
+        },
         {
           defaultTimeoutMs: requestTimeoutMs,
           onError: (error) => logger(`UI 直连：${error.message}`),
         },
       );
-      directPeers.add(client);
-      socket.on('close', () => directPeers.delete(client));
+      uiClients.add(client);
+      // 未认证连接不参与广播，且必须有期限（避免空连接长期占用）
+      const authTimer = setTimeout(() => {
+        if (!state.authed) client.close(new Error('UI 直连认证超时'));
+      }, uiAuthTimeoutMs);
+      authTimer.unref?.();
+      socket.on('close', () => {
+        clearTimeout(authTimer);
+        authedPeers.delete(client);
+        uiClients.delete(client);
+      });
     });
     uiServer.on('error', (error) => logger(`UI 直连监听失败：${error.message}`));
     uiServer.listen(uiSocketPath);
@@ -368,8 +389,9 @@ export function createServer(options = {}) {
 
   /** 关闭 UI 直连监听与客户端，删除 socket 文件。 */
   function closeUiServer() {
-    for (const client of [...directPeers]) client.close();
-    directPeers.clear();
+    for (const client of [...uiClients]) client.close();
+    uiClients.clear();
+    authedPeers.clear();
     if (!uiServer) return;
     const server = uiServer;
     uiServer = null;
@@ -387,30 +409,44 @@ export function createServer(options = {}) {
    * @param {string} reason - 停机原因（只用于日志）。
    * @returns {Promise<void>} 完成。
    */
-  async function shutdown(reason = 'manual') {
+  async function shutdown(reason = 'manual', shutdownOptions = {}) {
     if (stopping) return closed.promise;
     stopping = true;
+    const shouldExit = shutdownOptions.exit ?? exitOnShutdown;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        logger(`onShutdown 超时（${shutdownTimeoutMs}ms），继续清理`);
+        resolve(undefined);
+      }, shutdownTimeoutMs);
+      timer.unref?.();
+    });
     try {
-      await options.onShutdown?.();
+      await Promise.race([
+        Promise.resolve().then(() => options.onShutdown?.()),
+        timeout,
+      ]);
     } catch (error) {
       report(error, 'onShutdown');
+    } finally {
+      clearTimeout(timer);
     }
     closeUiServer();
     peer?.close(new Error(`插件已停止（${reason}）`));
     peer = null;
+    ready.reject(new Error(`插件已停止（${reason}）`));
     closed.resolve();
-    if (exitOnShutdown && !process.exitCode) setImmediate(() => process.exit(0));
+    if (shouldExit) setImmediate(() => process.exit(0));
     return closed.promise;
   }
 
-  /** 宿主连接断开的处理。 */
+  /** 宿主连接断开的处理（与通知/信号共用同一条有界停机路径）。 */
   function handlePeerClose() {
     peer = null;
     if (stopping) return;
-    closeUiServer();
     ready.reject(new Error('宿主连接已关闭'));
-    closed.resolve();
-    if (exitOnHostClose) process.exit(0);
+    void shutdown('host-close', { exit: exitOnHostClose });
   }
 
   /** 注册信号处理（只在启动成功后）。 */
@@ -427,25 +463,38 @@ export function createServer(options = {}) {
    * @returns {Promise<PluginContext>} 握手完成后的上下文。
    */
   async function start() {
-    if (started) return ready.promise;
+    if (startPromise) return startPromise;
     started = true;
-    if (!socketPath) throw new Error('缺少 HOSHINEKO_PLUGIN_SOCKET：后端必须由宿主启动');
-    if (!hostToken) logger('未提供 HOSHINEKO_PLUGIN_TOKEN，跳过 token 校验（仅限本地调试）');
-    startUiServer();
-    let socket;
-    try {
-      socket = await connectWithRetry(socketPath, options.connectRetries ?? 20, options.connectRetryDelayMs ?? 50);
-    } catch (error) {
-      closeUiServer();
-      throw error;
-    }
-    peer = new RpcPeer(socket, handleHostMessage, {
-      defaultTimeoutMs: requestTimeoutMs,
-      onError: (error) => logger(`RPC：${error.message}`),
-      onClose: handlePeerClose,
-    });
-    installSignalHandlers();
-    return ready.promise;
+    startPromise = (async () => {
+      try {
+        if (!socketPath) throw new Error('缺少 HOSHINEKO_PLUGIN_SOCKET：后端必须由宿主启动');
+        if (!hostToken) logger('未提供 HOSHINEKO_PLUGIN_TOKEN，跳过 token 校验（仅限本地调试）');
+        startUiServer();
+        const socket = await connectWithRetry(
+          socketPath,
+          options.connectRetries ?? 20,
+          options.connectRetryDelayMs ?? 50,
+          () => stopping,
+        );
+        if (stopping) {
+          socket.destroy();
+          throw new Error('服务器已停止');
+        }
+        peer = new RpcPeer(socket, handleHostMessage, {
+          defaultTimeoutMs: requestTimeoutMs,
+          onError: (error) => logger(`RPC：${error.message}`),
+          onClose: handlePeerClose,
+        });
+        installSignalHandlers();
+        return await ready.promise;
+      } catch (error) {
+        closeUiServer();
+        ready.reject(error instanceof Error ? error : new Error(String(error)));
+        closed.resolve();
+        throw error;
+      }
+    })();
+    return startPromise;
   }
 
   return {
@@ -499,10 +548,11 @@ function isPlainObject(value) {
  * @param {number} delayMs - 重试间隔。
  * @returns {Promise<import('node:net').Socket>} 已连接的 socket。
  */
-async function connectWithRetry(path, attempts, delayMs) {
+async function connectWithRetry(path, attempts, delayMs, shouldStop = () => false) {
   /** @type {unknown} */
   let lastError;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (shouldStop()) break;
     try {
       return await connectOnce(path);
     } catch (error) {
