@@ -1,0 +1,43 @@
+{
+  "id": "dev.e2e.fake",
+  "name": "Fake E2E Plugin",
+  "version": "1.0.0",
+  "apiVersion": "^1.0.0",
+  "backend": {
+    "kind": "js",
+    "entry": "backend.mjs"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "main",
+        "title": "Fake View",
+        "icon": "extension",
+        "entry": "ui/index.js"
+      }
+    ],
+    "commands": [
+      {
+        "id": "hello",
+        "title": "Hello"
+      }
+    ],
+    "sidebar": [
+      {
+        "view": "main",
+        "title": "Fake",
+        "icon": "extension",
+        "order": 10
+      }
+    ],
+    "settings": [
+      {
+        "id": "greeting",
+        "type": "string",
+        "default": "hi",
+        "title": "Greeting"
+      }
+    ]
+  },
+  "permissions": []
+}

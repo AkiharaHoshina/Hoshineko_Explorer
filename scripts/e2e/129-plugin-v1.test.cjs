@@ -18,7 +18,9 @@ const h = require('./harness.cjs');
   const pluginRoot = fs.mkdtempSync(path.join(require('os').tmpdir(), 'hoshineko-e2e-plugins-'));
   const pluginDir = path.join(pluginRoot, 'dev.e2e.fake');
   fs.mkdirSync(pluginDir, { recursive: true });
-  fs.cpSync('/tmp/plugin-fixture', pluginDir, { recursive: true });
+  // 夹具在仓库内（scripts/e2e/fixtures/plugin-dev.e2e.fake）——此前这里硬编码
+  // `/tmp/plugin-fixture`，干净环境没有该目录，用例直接 ENOENT 挂死
+  fs.cpSync(path.join(__dirname, 'fixtures', 'plugin-dev.e2e.fake'), pluginDir, { recursive: true });
   process.env.HOSHINEKO_PLUGINS_DIR = pluginRoot;
   process.env.HOSHINEKO_PLUGIN_DATA_DIR = `${pluginRoot}-data`;
 

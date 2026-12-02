@@ -575,12 +575,53 @@ export const FilePicker: React.FC = () => {
     activeFilterIdRef.current = activeFilterId;
   }, [config, activeFilterId]);
 
+  /**
+   * 目录加载序号（并发守卫）：只有**最后一次发起**的加载结果能落地。
+   *
+   * 列目录是异步的：慢盘 / 大目录 / 冷缓存时，先发起的一次加载可能后返回，
+   * 把后一次导航的结果覆盖掉（e2e 32 无头实测：点击侧边栏固定项 37ms 后
+   * 已正确进入目标目录，1097ms 时被初始家目录列表顶了回去）。搜索侧
+   * 已有同款守卫（`pickerSearchSeqRef`），这里补齐目录侧的。
+   */
+  const loadSeqRef = useRef(0);
+
+  /**
+   * 搜索序号（并发守卫，见 `handleSearch`）。
+   *
+   * 声明在 `loadPath` 上方：目录加载发起时也要作废在途搜索，否则慢目录
+   * 的结果回来会把刚发起的搜索结果顶掉（同一类迟到覆盖）。
+   */
+  const pickerSearchSeqRef = useRef(0);
+
+  /**
+   * 是否已经发生过「主动发起」的加载（导航 / 搜索 / 取消搜索等）。
+   *
+   * 初始默认目录（家目录或请求方 initialPath）要等 `getPickerConfig` →
+   * `getHomePath` → `stat` 之后才**发起**，因此可能晚于用户的第一次点击
+   * ——这种情况下序号守卫会反过来判用户的加载过期（序号更大的是初始
+   * 加载），只能按「已经有人先发起过」整体放弃初始加载（见 init effect）。
+   */
+  const userLoadStartedRef = useRef(false);
+
   /** 进入目录：清空选中与搜索状态；回收站虚拟目录走 listTrash。
    *  选择器无标签页、不支持 search:// 持久化——地址栏输入 search://…
    *  按普通搜索处理（解析后发起搜索，见 handleSearchRef）。
    *  地址栏粘贴的是**文件**完整路径时：进入其父目录，并按模式定位——
-   *  选择器选中该文件，保存器把它填进文件名输入框（v3.0.1036）。 */
-  const loadPath = useCallback(async (path: string) => {
+   *  选择器选中该文件，保存器把它填进文件名输入框（v3.0.1036）。
+   *
+   *  @param path - 目标目录（也支持 `trash://` / `search://…` 虚拟形态）
+   *  @param opts.initial - 初始化默认目录（家目录/请求方 initialPath）：
+   *    不算「用户主动加载」——`userLoadStartedRef` 只由非初始加载置位，
+   *    init effect 在发起前据此判断是否整体让位（用户已经自己导航/搜索）
+   */
+  const loadPath = useCallback(async (path: string, opts?: { initial?: boolean }) => {
+    // 并发守卫：本次加载成为「最新一次」，此前未落地的结果全部作废
+    const seq = ++loadSeqRef.current;
+    /** 本次结果是否已被后发起的加载取代（迟到结果一律丢弃） */
+    const isStale = () => loadSeqRef.current !== seq;
+    if (!opts?.initial) userLoadStartedRef.current = true;
+    // 反方向同理：在途搜索的结果也已过期——目录加载的结果才该落地
+    pickerSearchSeqRef.current++;
     try {
       setSearchActive(false);
       if (isSearchPath(path)) {
@@ -598,6 +639,7 @@ export const FilePicker: React.FC = () => {
       }
       if (path === 'trash://') {
         const data = await FileSystemService.listTrash();
+        if (isStale()) return;
         setFiles(data);
         setCurrentPath(path);
         setSelected(new Set());
@@ -608,6 +650,7 @@ export const FilePicker: React.FC = () => {
       // 文件路径（而非目录）：进入父目录并按模式定位，绝不 listDir 文件本身。
       // 保存模式允许目标文件尚不存在（保存就是要新建），只要父目录可用即可。
       const st = await window.electron.stat(path).catch(() => null);
+      if (isStale()) return;
       const cfg = configRef.current;
       const sep = path.lastIndexOf('/');
       const isFileLike = !(st && st.isDirectory) && sep > 0;
@@ -620,6 +663,7 @@ export const FilePicker: React.FC = () => {
         } catch {
           listing = null;
         }
+        if (isStale()) return;
         if (listing) {
           setFiles(listing.data);
           setCurrentPath(listing.actualPath);
@@ -640,6 +684,7 @@ export const FilePicker: React.FC = () => {
       }
 
       const { data, actualPath, error } = await FileSystemService.listDir(path);
+      if (isStale()) return;
       setFiles(data);
       setCurrentPath(actualPath);
       setSelected(new Set());
@@ -649,6 +694,7 @@ export const FilePicker: React.FC = () => {
         showToast(t('error.permission_denied'), 'error');
       }
     } catch {
+      if (isStale()) return;
       showToast(t('error.cannot_access'), 'error');
     }
   }, [isSelectableFor]);
@@ -672,7 +718,10 @@ export const FilePicker: React.FC = () => {
         const st = await window.electron.stat(cfg.initialPath).catch(() => null);
         if (st && st.isDirectory) start = cfg.initialPath;
       }
-      void loadPath(start);
+      // 用户/其他代码此间已经自己导航或搜索：初始默认目录必须让位——
+      // 否则这条迟到的默认加载会把用户的导航顶回默认目录（慢盘上必现）
+      if (userLoadStartedRef.current) return;
+      void loadPath(start, { initial: true });
     };
     void init();
   }, [loadPath]);
@@ -682,9 +731,9 @@ export const FilePicker: React.FC = () => {
    *  回收站视图无 system:search，与主窗口同款按名称过滤。
    *  乐观切换：发起即清空文件区并显示「搜索中 + 取消」覆盖层（选择器
    *  无虚拟路径，currentPath 保持发起目录）。
-   *  并发守卫：序号比对丢弃过期请求的迟到结果（同主窗口 runSearch）。 */
-  const pickerSearchSeqRef = useRef(0);
-  /** 搜索进行中（覆盖层显示） */
+   *  并发守卫：序号比对丢弃过期请求的迟到结果（同主窗口 runSearch；
+   *  序号 ref 声明在 loadPath 上方——目录加载发起时也会作废在途搜索）。
+   *  搜索进行中（`searchPending`）时文件区显示覆盖层。 */
   const [searchPending, setSearchPending] = useState(false);
   const handleSearch = useCallback(async (
     query: string,
@@ -693,6 +742,10 @@ export const FilePicker: React.FC = () => {
     // 保存器禁用搜索（D4/review 10 #2，X8-B）：防御守卫——入口已在
     // Omnibar 禁用（searchDisabled prop），此处兜底任何路径的搜索发起
     if (searchDisabled) return;
+    // 用户主动操作：初始默认目录加载据此让位（见 userLoadStartedRef）；
+    // 在途目录加载的结果同样过期，不能把搜索结果顶掉（见 loadSeqRef）
+    userLoadStartedRef.current = true;
+    loadSeqRef.current++;
     if (!query.trim()) {
       // X8-A 选择器升级（review 3 同款语义）：空词 = 进入空搜索视图——
       // 不跑后端 find、文件区清空 + 「输入关键词开始检索」提示；Esc/取消
