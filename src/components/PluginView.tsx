@@ -19,31 +19,14 @@ import {
 } from '@akiharahoshina/hoshineko-explorer-ui';
 import * as UI from '@akiharahoshina/hoshineko-explorer-ui';
 import { t, useLocale } from '../i18n';
+import type { Json, PluginUiApi } from '@hoshineko/plugin-api/ui';
 import { showToast } from '../utils/toast';
 import { registerKeyboardZone } from '../utils/focusZones';
 import { parsePluginPath } from '../utils/pluginPath';
 import type { PluginInfo } from '../types/plugin';
 
-/** 注入给插件 UI 的 API（v1 ABI） */
-export interface PluginUiApi {
-  pluginId: string;
-  viewId: string;
-  React: typeof React;
-  createRoot: typeof createRoot;
-  ui: typeof UI;
-  t: typeof t;
-  useLocale: typeof useLocale;
-  /** 当前标签页是否可见（隐藏标签页常驻 DOM，插件轮询/定时器应门控） */
-  useHostActive: () => boolean;
-  config: {
-    get: (key: string) => Promise<unknown>;
-    set: (key: string, value: unknown) => Promise<void>;
-  };
-  backend: {
-    call: (method: string, params?: unknown) => Promise<unknown>;
-  };
-  notify: (message: string) => void;
-}
+/** 注入给插件 UI 的 API（v1 ABI，公开契约见 `@hoshineko/plugin-api/ui`） */
+export type { PluginUiApi };
 
 /** 插件 UI 模块约定 */
 interface PluginUiModule {
@@ -75,6 +58,11 @@ function createHostActiveStore(): { set: (active: boolean) => void; useHostActiv
     },
     useHostActive,
   };
+}
+
+/** 设置 shadow 的 adoptedStyleSheets（封装成函数，避免 effect 里直接改 ref 派生的值） */
+function adoptSheets(shadow: ShadowRoot, sheets: CSSStyleSheet[]): void {
+  shadow.adoptedStyleSheets = sheets;
 }
 
 /** 把当前文档上的主题变量复制到 shadow host（跨边界继承的兜底） */
@@ -125,7 +113,6 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
     let cancelled = false;
     cleanupRef.current?.();
     cleanupRef.current = null;
-    host.innerHTML = '';
     queueMicrotask(() => { if (!cancelled) setError(null); });
 
     const info = plugins?.find((p) => p.manifest.id === parsed.pluginId);
@@ -143,8 +130,10 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
       return () => { cancelled = true; };
     }
 
-    // shadow root + 基础样式
-    const shadow = host.attachShadow({ mode: 'open' });
+    // shadow root + 基础样式；effect 可能因插件列表更新重跑，必须复用已有 shadow
+    // （Element.attachShadow 二次调用会抛 NotSupportedError）
+    const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+    shadow.replaceChildren();
     applyThemeTokens(host);
     // 主题变量在 <style id="app-theme"> / 根元素上变化时重算一次
     const themeObserver = new MutationObserver(() => applyThemeTokens(host));
@@ -152,24 +141,26 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
     const sheets: CSSStyleSheet[] = [];
     if (uiBaseStyles) sheets.push(uiBaseStyles);
     if (typescaleStyleSheet) sheets.push(typescaleStyleSheet);
-    shadow.adoptedStyleSheets = sheets;
+    adoptSheets(shadow, sheets);
     const mountPoint = document.createElement('div');
     mountPoint.style.cssText = 'display:block;min-height:100%;padding:16px;box-sizing:border-box;';
     shadow.appendChild(mountPoint);
 
+    // 适配器：宿主内部用 unknown 承接 IPC 结果，公开契约用 Json；只在边界窄化
     const api: PluginUiApi = {
       pluginId: parsed.pluginId,
       viewId: parsed.viewId,
       React,
       createRoot,
-      ui: UI,
-      t,
-      useLocale,
+      ui: UI as unknown as Record<string, unknown>,
+      t: (key, params) => t(key, params),
+      // useLocale 是 Hook，直接透传；公开契约把 Locale 联合类型收敛成 string
+      useLocale: useLocale as unknown as PluginUiApi['useLocale'],
       useHostActive: hostActive.useHostActive,
       config: {
         get: async (key) => {
           const res = await window.electron?.pluginsConfigGet?.(parsed.pluginId, key);
-          return res && res.ok ? res.value : undefined;
+          return (res && res.ok ? res.value : undefined) as Json;
         },
         set: async (key, value) => {
           await window.electron?.pluginsConfigSet?.(parsed.pluginId, key, value);
@@ -179,7 +170,15 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
         call: async (method, params) => {
           const res = await window.electron?.pluginsCall?.(parsed.pluginId, method, params);
           if (!res || !res.ok) throw new Error(res && 'error' in res ? res.error : '插件后端不可用');
-          return res.result;
+          return res.result as Json;
+        },
+        onMessage: (callback) => window.electron?.onPluginUiMessage?.(
+          parsed.pluginId,
+          (payload) => callback(payload as Json),
+        ) ?? (() => {}),
+        openDirect: async () => {
+          if (!window.electron?.pluginsOpenDirect) throw new Error('直连通道不可用');
+          return window.electron.pluginsOpenDirect(parsed.pluginId);
         },
       },
       notify: (message) => showToast(message, 'info'),
@@ -212,7 +211,8 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
       cleanupRef.current = null;
       themeObserver.disconnect();
       root?.unmount();
-      host.innerHTML = '';
+      mountPoint.remove();
+      adoptSheets(shadow, []);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- parsed 每次渲染新对象；按 id/view 变化重建
   }, [parsed?.pluginId, parsed?.viewId, plugins, tick]);

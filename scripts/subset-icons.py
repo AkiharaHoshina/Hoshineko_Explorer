@@ -74,6 +74,36 @@ def collect_names() -> set[str]:
     return names
 
 
+def write_icon_allowlist(names: set[str]) -> None:
+    """把候选图标名写成主进程可 import 的 TS 模块。
+
+    字体子集只会命中候选名的一部分，所以这里写**候选名**：它是一份安全超集——
+    名字不在这里就一定不在字体里（会显示成字面文字），安装期据此告警。
+    """
+    entries = sorted(names)
+    lines = []
+    for i in range(0, len(entries), 10):
+        lines.append("  " + " ".join(entries[i : i + 10]))
+    text = f"""/**
+ * 宿主当前图标子集的候选名（安装期图标校验的「已知集合」）。
+ *
+ * **由 `scripts/subset-icons.py` 生成，不要手改**：脚本扫描 `src/` 与 `electron/`
+ * 里的标识符式字符串，加上 `EXTRA_NAMES`，得到交给 pyftsubset 的候选名。
+ * 字体子集只会命中其中的一部分，所以这里是一份**安全超集**——名字不在这里，
+ * 就一定不在字体里（会显示成字面文字）；在集合内但字体没有的名字，安装时不会告警。
+ *
+ * 图标名在安装期只做格式校验 + 该集合告警（不是硬失败）：未知图标只影响显示，
+ * 不影响插件运行。重新运行 `pnpm run icons:subset` 会重写本文件。
+ */
+export const KNOWN_ICONS: ReadonlySet<string> = new Set(`
+{chr(10).join(lines)}
+`.trim().split(/\\s+/));
+"""
+    os.makedirs(os.path.dirname(ICON_ALLOWLIST), exist_ok=True)
+    with open(ICON_ALLOWLIST, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def glyph_char(glyph: str, glyph_to_char: dict[str, str]) -> str:
     """字形名 → 字符。Material Symbols 的数字/下划线用 digit_/underscore。"""
     if glyph in glyph_to_char:
@@ -108,6 +138,7 @@ def main() -> int:
         return 1
 
     names = collect_names()
+    write_icon_allowlist(names)
     font = TTFont(SRC)
     cmap = font.getBestCmap()
     glyph_to_char = {g: chr(c) for c, g in cmap.items()}

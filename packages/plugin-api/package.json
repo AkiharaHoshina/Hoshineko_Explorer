@@ -1,0 +1,13 @@
+{
+  "name": "@hoshineko/plugin-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "HoshinekoFM 插件公开契约：manifest 类型、wire 协议类型、UI ABI（P0-A）",
+  "exports": {
+    ".": "./src/index.ts",
+    "./manifest": "./src/manifest.ts",
+    "./protocol": "./src/protocol.ts",
+    "./ui": "./src/ui.ts"
+  }
+}

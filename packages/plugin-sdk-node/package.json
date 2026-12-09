@@ -1,0 +1,21 @@
+{
+  "name": "@hoshineko/plugin-sdk-node",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "HoshinekoFM 插件后端 SDK（Node）：UDS 帧、token 握手、心跳、宿主调用与 UI 直连（P0-B）",
+  "exports": {
+    ".": "./src/index.js",
+    "./testing": "./src/testing.js",
+    "./framing": "./src/framing.js"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

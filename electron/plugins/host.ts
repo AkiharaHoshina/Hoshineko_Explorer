@@ -7,7 +7,8 @@
  * - 心跳、请求超时、崩溃退避重启；
  * - 配置读写经主进程（插件只能读写自己的 `plugins.<id>.*`）。
  *
- * 原生后端、zip 安装、插件市场属于 v1.5/v2，不在本模块。
+ * v1.5 起支持原生后端、zip 安装、host/fs.watch 与 UI 直连通道信息下发；
+ * 插件市场（索引/下载）仍属 v2。
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -17,9 +18,17 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { RpcPeer } from './rpc';
 import { parsePluginManifest, type PluginManifest } from './manifest';
+import { checkCompatibility, type CompatibilityResult } from './compat';
+import { ArchiveError, type InstallErrorCode } from './archive';
+import {
+  copyPluginTree,
+  finalizeStagedTree,
+  loadStagedManifest,
+  prepareArchiveToStage,
+} from './install';
 
 /** 运行时状态 */
-export type PluginRuntimeStatus = 'stopped' | 'starting' | 'running' | 'crashed' | 'ui-only';
+export type PluginRuntimeStatus = 'stopped' | 'starting' | 'running' | 'crashed' | 'ui-only' | 'incompatible';
 
 /** 对渲染层的插件信息 */
 export interface PluginInfo {
@@ -28,6 +37,12 @@ export interface PluginInfo {
   status: PluginRuntimeStatus;
   /** 最近一次错误（启动失败/崩溃原因） */
   error?: string;
+}
+
+/** 安装失败（`code` 供渲染层 i18n；`error` 保留具体细节） */
+export interface PluginInstallFailure {
+  error: string;
+  code: InstallErrorCode;
 }
 
 /** 宿主依赖注入：配置与通知由 main.ts 提供 */
@@ -48,6 +63,10 @@ export interface PluginHostOptions {
   stateFile: string;
   /** 语言（握手；取 settings.locale 的生效值） */
   locale: () => string;
+  /** 宿主应用版本（`engines.hoshineko` 门控用；main.ts 传 `app.getVersion()`） */
+  hostVersion: () => string;
+  /** 插件后端主动推给 UI 的消息（plugin/ui.message） */
+  onMessage?: (pluginId: string, payload: unknown) => void;
 }
 
 /** 单个插件的运行实例 */
@@ -59,12 +78,32 @@ interface PluginRuntime {
   child: ChildProcess | null;
   socketPath: string | null;
   token: string | null;
+  /** 插件自行监听的 UI 直连 socket（v1.5；插件可选实现） */
+  uiSocketPath: string | null;
+  uiToken: string | null;
   heartbeat: ReturnType<typeof setInterval> | null;
   restartTimer: ReturnType<typeof setTimeout> | null;
   /** 60s 窗口内的崩溃次数（退避上限 3） */
   crashTimes: number[];
   /** 主动停止中：不触发自动重启 */
   stopping: boolean;
+  /** host/fs.watch 的目录监听句柄 */
+  watchers: Map<string, fs.FSWatcher>;
+}
+
+/** 安装 staging 目录前缀：`.` 开头，`list()` 会跳过，不会被当成插件 */
+const STAGING_PREFIX = '.staging-';
+/** staging 残留的清理阈值（1 小时） */
+const STAGING_MAX_AGE_MS = 60 * 60 * 1000;
+/** zip 安装的 wall time 上限（与 archive.ts 的默认 timeoutMs 一致） */
+const INSTALL_TIMEOUT_MS = 120_000;
+/** 目录安装上限放宽（受慢速磁盘/大目录影响，但仍需有界） */
+const DIRECTORY_INSTALL_TIMEOUT_MS = 300_000;
+
+/** 组合调用方取消信号与安装总超时 */
+function installDeadline(signal: AbortSignal | undefined, timeoutMs = INSTALL_TIMEOUT_MS): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
 /** 协议/API 版本（v1） */
@@ -81,6 +120,12 @@ function readJson(file: string): unknown {
 
 function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+}
+
+/** 安装错误 → 面向用户的失败对象（归档错误直接展示，其它补上下文） */
+function toInstallFailure(error: unknown): PluginInstallFailure {
+  if (error instanceof ArchiveError) return { error: error.message, code: error.code };
+  return { error: `安装失败：${(error as Error)?.message ?? String(error)}`, code: 'io' };
 }
 
 /** 插件 id 只允许安全字符；扫描时已校验，这里再做一道路径安全 */
@@ -108,6 +153,8 @@ export class PluginHost {
     if (fs.existsSync(this.opts.pluginsDir)) {
       for (const entry of fs.readdirSync(this.opts.pluginsDir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
+        // 安装中的 staging 目录不是插件（也不是用户可安装的目录）
+        if (entry.name.startsWith('.')) continue;
         const dir = path.join(this.opts.pluginsDir, entry.name);
         const result = parsePluginManifest(readJson(path.join(dir, 'manifest.json')));
         if (!result.ok) continue;
@@ -128,14 +175,25 @@ export class PluginHost {
       if (existing) {
         existing.info.manifest = manifest;
         existing.dir = dir;
+        // 门控：清单变化后即时反映兼容性（不主动杀已运行进程；停用/启用会重新走 startPlugin）
+        const compat = this.checkManifest(manifest);
+        if (!compat.ok) {
+          existing.info.status = 'incompatible';
+          existing.info.error = compat.message;
+        } else if (existing.info.status === 'incompatible') {
+          existing.info.status = manifest.backend ? 'stopped' : 'ui-only';
+          existing.info.error = undefined;
+        }
         infos.push(existing.info);
         continue;
       }
+      const compat = this.checkManifest(manifest);
       const runtime: PluginRuntime = {
         info: {
           manifest,
           enabled: this.enabled.has(id),
-          status: manifest.backend ? 'stopped' : 'ui-only',
+          status: compat.ok ? (manifest.backend ? 'stopped' : 'ui-only') : 'incompatible',
+          ...(compat.ok ? {} : { error: compat.message }),
         },
         dir,
         peer: null,
@@ -143,13 +201,16 @@ export class PluginHost {
         child: null,
         socketPath: null,
         token: null,
+        uiSocketPath: null,
+        uiToken: null,
         heartbeat: null,
         restartTimer: null,
         crashTimes: [],
         stopping: false,
+        watchers: new Map(),
       };
       this.runtimes.set(id, runtime);
-      if (runtime.info.enabled) this.startPlugin(id);
+      if (runtime.info.enabled && compat.ok) this.startPlugin(id);
       infos.push(runtime.info);
     }
     return infos.sort((a, b) => a.manifest.name.localeCompare(b.manifest.name));
@@ -203,48 +264,205 @@ export class PluginHost {
     const full = `plugins.${id}.${settingId}`;
     const error = this.opts.setConfigValue(full, value);
     if (error) return error;
-    this.broadcastEvent('event/configChanged', { key: settingId, value });
+    // 只通知目标插件：短键 `{key,value}` 没有 pluginId，广播会给别的插件写入错误快照
+    this.runtimes.get(id)?.peer?.notify('event/configChanged', { key: settingId, value });
     this.opts.onChange();
     return null;
   }
 
   /**
-   * 从目录安装插件（v1：手动目录安装；zip 安装属 v1.5）。
+   * 从目录安装插件。
    *
-   * 校验 manifest → 拒绝符号链接 → 复制到 `<pluginsDir>/<id>`。
-   * 已存在同 id 时拒绝（不覆盖用户当前版本）。
+   * P0-C 起与 zip 共用同一套校验：限额/符号链接/严格 manifest/入口存在/integrity。
+   * 先把内容复制到插件目录下的私有 staging，全部通过后再 `rename` 提升——失败不会
+   * 留下半装好的目录，也不会让 `list()` 看到未完成的内容。
+   *
+   * @param sourceDir - 用户选择的插件目录。
+   * @param options - 取消信号。
+   * @returns 安装后的插件信息，或面向用户的错误。
    */
-  installFromDirectory(sourceDir: string): PluginInfo | { error: string } {
+  async installFromDirectory(
+    sourceDir: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<PluginInfo | PluginInstallFailure> {
     const abs = path.resolve(sourceDir);
     let stat: fs.Stats;
     try {
-      stat = fs.statSync(abs);
+      stat = fs.lstatSync(abs);
     } catch {
-      return { error: '目录不存在' };
+      return { error: '目录不存在', code: 'not-found' };
     }
-    if (!stat.isDirectory()) return { error: '不是目录' };
-    const result = parsePluginManifest(readJson(path.join(abs, 'manifest.json')));
-    if (!result.ok) return { error: result.error };
-    const id = result.manifest.id;
-    const target = path.join(this.opts.pluginsDir, safeDirName(id));
-    if (fs.existsSync(target)) return { error: '同 id 插件已安装' };
+    if (stat.isSymbolicLink()) return { error: '插件目录不能是符号链接', code: 'unsafe-path' };
+    if (!stat.isDirectory()) return { error: '不是目录', code: 'invalid-argument' };
+
+    const signal = installDeadline(options.signal, DIRECTORY_INSTALL_TIMEOUT_MS);
+    let stage: string | null = null;
     try {
-      // 拒绝符号链接（manifest 之外的资源也不允许指到插件目录外）
-      const walk = (dir: string): boolean => {
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-          if (entry.isSymbolicLink()) return false;
-          if (entry.isDirectory() && !walk(path.join(dir, entry.name))) return false;
-        }
-        return true;
-      };
-      if (!walk(abs)) return { error: '插件目录包含符号链接，已拒绝安装' };
-      ensureDir(this.opts.pluginsDir);
-      fs.cpSync(abs, target, { recursive: true });
+      this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
+      // 预检只用于快速失败；复制完成后会以 staging 内的 manifest 为准重新校验
+      const targetPath = (id: string): string => path.join(this.opts.pluginsDir, safeDirName(id));
+      const prechecked = await loadStagedManifest(abs, (m) => this.checkManifest(m));
+      if (fs.existsSync(targetPath(prechecked.manifest.id))) return { error: '同 id 插件已安装', code: 'exists' };
+
+      stage = this.createStagingDir();
+      const files = await copyPluginTree(abs, stage, { signal });
+      this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
+      // 权威 manifest 来自真正落盘的 staging，避免「源目录在安装期间被改写」
+      const { manifest, warnings } = await loadStagedManifest(stage, (m) => this.checkManifest(m));
+      if (fs.existsSync(targetPath(manifest.id))) return { error: '同 id 插件已安装', code: 'exists' };
+      warnings.push(...(await finalizeStagedTree(stage, manifest, files, { signal })));
+      this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
+      const result = this.commitStage(stage, manifest, warnings);
+      if (result.committed) stage = null;
+      return result.error
+        ? { error: result.error, code: result.code ?? 'unknown' }
+        : (result.info as PluginInfo);
     } catch (error) {
-      return { error: `复制失败：${(error as Error).message}` };
+      return toInstallFailure(error);
+    } finally {
+      if (stage) this.removeStaging(stage);
     }
-    const info = this.list().find((p) => p.manifest.id === id) ?? null;
-    return info ?? { error: '安装后未能加载 manifest' };
+  }
+
+  /**
+   * 从 zip 安装（v1.5，P0-C 起严格校验）。
+   *
+   * 顺序：解析中央目录并校验路径/限额/类型 → 读 manifest 并做兼容门控 →
+   * 解压到 staging（边写边计数/哈希）→ 入口/权限/integrity 校验 → `rename` 提升。
+   * 任何一步失败都会删除 staging，不会写出插件目录。
+   *
+   * @param zipPath - zip 路径。
+   * @param options - 取消信号（渲染层「取消安装」）。
+   * @returns 安装后的插件信息，或面向用户的错误。
+   */
+  async installFromArchive(
+    zipPath: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<PluginInfo | PluginInstallFailure> {
+    const abs = path.resolve(zipPath);
+    if (!abs.toLowerCase().endsWith('.zip')) return { error: '仅支持 .zip', code: 'invalid-argument' };
+    const signal = installDeadline(options.signal);
+    let stage: string | null = null;
+    try {
+      stage = this.createStagingDir();
+      const { manifest, warnings } = await prepareArchiveToStage({
+        zipPath: abs,
+        stageDir: stage,
+        signal,
+        checkCompatibility: (m) => this.checkManifest(m),
+      });
+      const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
+      if (fs.existsSync(target)) return { error: '同 id 插件已安装', code: 'exists' };
+      this.assertNotCancelled(signal);
+      const result = this.commitStage(stage, manifest, warnings);
+      if (result.committed) stage = null;
+      return result.error
+        ? { error: result.error, code: result.code ?? 'unknown' }
+        : (result.info as PluginInfo);
+    } catch (error) {
+      return toInstallFailure(error);
+    } finally {
+      if (stage) this.removeStaging(stage);
+    }
+  }
+
+  /**
+   * 把 staging 原子提升为正式插件目录，并刷新插件列表。
+   *
+   * 明确区分「提交」与「刷新」：只有 rename 成功才算 committed（调用方交出 staging
+   * 所有权）；rename 失败保留 staging 给调用方清理。提交后 `list()` 异常不再伪装成
+   * 「未安装」，而是提示重新打开设置页。
+   *
+   * @param stage - 已通过全部校验的 staging 目录。
+   * @param manifest - 已校验 manifest。
+   * @param warnings - 安装提示（通过 toast 告知）。
+   * @returns 安装结果（`committed` 表示 staging 已变成正式目录）。
+   */
+  private commitStage(
+    stage: string,
+    manifest: PluginManifest,
+    warnings: string[],
+  ): { committed: boolean; info?: PluginInfo; error?: string; code?: InstallErrorCode } {
+    const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
+    if (fs.existsSync(target)) return { committed: false, error: '同 id 插件已安装', code: 'exists' };
+    try {
+      fs.renameSync(stage, target);
+    } catch (error) {
+      return { committed: false, error: `安装失败：${(error as Error).message}`, code: 'io' };
+    }
+
+    // rename 成功即已提交：后续刷新/通知失败都不能再退回「未安装」
+    let info: PluginInfo | null;
+    try {
+      info = this.list().find((p) => p.manifest.id === manifest.id) ?? null;
+    } catch (error) {
+      return {
+        committed: true,
+        error: `已安装到插件目录，但刷新插件列表失败：${(error as Error).message}；请重新打开设置页`,
+        code: 'refresh',
+      };
+    }
+    if (!info) {
+      return {
+        committed: true,
+        error: '已安装到插件目录，但刷新插件列表失败；请重新打开设置页',
+        code: 'refresh',
+      };
+    }
+    if (warnings.length > 0) {
+      try {
+        this.opts.notify(warnings.join('；'));
+      } catch {
+        // 提示失败不影响安装结果
+      }
+    }
+    return { committed: true, info };
+  }
+
+  /** 创建插件目录下的私有 staging（同一文件系统，便于原子 rename） */
+  private createStagingDir(): string {
+    ensureDir(this.opts.pluginsDir);
+    this.cleanupStaging();
+    return fs.mkdtempSync(path.join(this.opts.pluginsDir, STAGING_PREFIX));
+  }
+
+  /** 删除 staging（失败/取消路径） */
+  private removeStaging(stage: string): void {
+    try {
+      fs.rmSync(stage, { recursive: true, force: true });
+    } catch {
+      /* 清理失败不影响安装结果，残留由 cleanupStaging 兜底 */
+    }
+  }
+
+  /** 清理超过 1 小时的 staging 残留（进程崩溃/强杀留下的） */
+  private cleanupStaging(): void {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(this.opts.pluginsDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const cutoff = Date.now() - STAGING_MAX_AGE_MS;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith(STAGING_PREFIX)) continue;
+      const abs = path.join(this.opts.pluginsDir, entry.name);
+      try {
+        if (fs.statSync(abs).mtimeMs < cutoff) this.removeStaging(abs);
+      } catch {
+        /* 并发安装/已删除：忽略 */
+      }
+    }
+  }
+
+  /** 取消/超时检查（异步步骤之间以及提交前的兜底） */
+  private assertNotCancelled(signal: AbortSignal | undefined, timeoutMs = INSTALL_TIMEOUT_MS): void {
+    if (!signal?.aborted) return;
+    const reason = signal.reason as { name?: string } | undefined;
+    if (reason?.name === 'TimeoutError') {
+      throw new ArchiveError(`安装超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`, 'timeout');
+    }
+    throw new ArchiveError('安装已取消', 'aborted');
   }
 
   /** 卸载插件（删安装目录；数据目录按约定保留） */
@@ -264,18 +482,22 @@ export class PluginHost {
     return { ok: true };
   }
 
+  /**
+   * UI 直连通道信息（v1.5）：插件后端可在 `HOSHINEKO_PLUGIN_UI_SOCKET`
+   * 上自行监听，preload 用返回的路径/token 直接建立 UDS；不经过宿主 RPC。
+   */
+  getDirectChannel(id: string): { path: string; token: string } | null {
+    const runtime = this.runtimes.get(id);
+    if (!runtime?.uiSocketPath || !runtime.uiToken) return null;
+    return { path: runtime.uiSocketPath, token: runtime.uiToken };
+  }
+
   /** 插件目录（协议处理用） */
   getPluginDir(id: string): string | null {
     return this.runtimes.get(id)?.dir ?? null;
   }
 
   /** 向所有运行中的插件广播事件 */
-  broadcastEvent(method: string, params: unknown): void {
-    for (const runtime of this.runtimes.values()) {
-      runtime.peer?.notify(method, params);
-    }
-  }
-
   /** 停止所有插件并清理 socket（退出用） */
   stopAll(): void {
     for (const id of [...this.runtimes.keys()]) this.stopPlugin(id);
@@ -313,10 +535,30 @@ export class PluginHost {
     return this.runtimes.get(id) ?? null;
   }
 
+  /**
+   * 清单与当前宿主的兼容性检查（`apiVersion` + `engines.hoshineko`）。
+   *
+   * @param manifest - 已校验的 manifest。
+   * @returns 兼容结果；不兼容时 message 面向用户。
+   */
+  private checkManifest(manifest: PluginManifest): CompatibilityResult {
+    return checkCompatibility(manifest, {
+      hostVersion: this.opts.hostVersion(),
+      hostApiVersion: PLUGIN_API_VERSION,
+    });
+  }
+
   /** 启动一次后端进程 */
   private startPlugin(id: string): void {
     const runtime = this.runtimes.get(id);
     if (!runtime || !runtime.info.manifest.backend) return;
+    const compat = this.checkManifest(runtime.info.manifest);
+    if (!compat.ok) {
+      runtime.info.status = 'incompatible';
+      runtime.info.error = compat.message;
+      this.opts.onChange();
+      return;
+    }
     if (runtime.child || runtime.info.status === 'starting') return;
     runtime.stopping = false;
     runtime.info.status = 'starting';
@@ -340,7 +582,11 @@ export class PluginHost {
     const socketPath = path.join(runtimeRoot, `${safeDirName(id)}-${randomBytes(4).toString('hex')}.sock`);
     runtime.socketPath = socketPath;
     runtime.token = randomBytes(32).toString('hex');
+    runtime.uiSocketPath = path.join(runtimeRoot, `${safeDirName(id)}-ui-${randomBytes(4).toString('hex')}.sock`);
+    runtime.uiToken = randomBytes(32).toString('hex');
     const token = runtime.token;
+    const uiSocketPath = runtime.uiSocketPath;
+    const uiToken = runtime.uiToken;
 
     const server = net.createServer((socket) => {
       if (runtime.peer) {
@@ -381,17 +627,31 @@ export class PluginHost {
 
     const dataDir = path.join(this.opts.dataDir, safeDirName(id));
     ensureDir(dataDir);
+    const isNative = backend.kind === 'native';
+    if (isNative) {
+      try {
+        fs.accessSync(entry, fs.constants.X_OK);
+      } catch {
+        runtime.info.status = 'crashed';
+        runtime.info.error = '原生后端不可执行（缺少 X_OK）';
+        this.teardownRuntime(runtime);
+        this.opts.onChange();
+        return;
+      }
+    }
     let child: ChildProcess;
     try {
-      child = spawn(process.execPath, [entry], {
+      child = spawn(isNative ? entry : process.execPath, isNative ? [] : [entry], {
         cwd: runtime.dir,
         env: {
           ...process.env,
-          ELECTRON_RUN_AS_NODE: '1',
+          ...(isNative ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
           HOSHINEKO_PLUGIN_TOKEN: token,
           HOSHINEKO_PLUGIN_ID: id,
           HOSHINEKO_PLUGIN_SOCKET: socketPath,
           HOSHINEKO_PLUGIN_DATA_DIR: dataDir,
+          HOSHINEKO_PLUGIN_UI_SOCKET: uiSocketPath,
+          HOSHINEKO_PLUGIN_UI_TOKEN: uiToken,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -466,12 +726,21 @@ export class PluginHost {
     }
     runtime.peer?.close();
     runtime.peer = null;
+    for (const watcher of runtime.watchers.values()) {
+      try { watcher.close(); } catch { /* ignore */ }
+    }
+    runtime.watchers.clear();
     runtime.socket?.close();
     runtime.socket = null;
     if (runtime.socketPath) {
       try { fs.rmSync(runtime.socketPath, { force: true }); } catch { /* ignore */ }
       runtime.socketPath = null;
     }
+    if (runtime.uiSocketPath) {
+      try { fs.rmSync(runtime.uiSocketPath, { force: true }); } catch { /* ignore */ }
+      runtime.uiSocketPath = null;
+    }
+    runtime.uiToken = null;
   }
 
   /** 完整 teardown（child 已退出后调用） */
@@ -509,13 +778,54 @@ export class PluginHost {
     }
     case 'host/config.get': {
       const key = typeof p.key === 'string' ? p.key : '';
-      return this.getConfig(id, key);
+      // 缺失且无 manifest 默认值时返回 null：JSON-RPC result 不能是 undefined
+      // （会被 JSON.stringify 丢掉 result，对端按非法响应拒绝）
+      return this.getConfig(id, key) ?? null;
     }
     case 'host/config.set': {
       const key = typeof p.key === 'string' ? p.key : '';
       const error = this.setConfig(id, key, p.value);
       if (error) throw new Error(error);
       return true;
+    }
+    case 'host/fs.watch': {
+      const rawPath = typeof p.path === 'string' ? p.path : '';
+      if (!rawPath || !path.isAbsolute(rawPath)) throw new Error('watch 路径必须是绝对路径');
+      const permissions = runtime.info.manifest.permissions;
+      if (!permissions.includes('fs.read') && !permissions.includes('fs.watch')) {
+        throw new Error('缺少 fs.read 权限');
+      }
+      let real: string;
+      try {
+        real = fs.realpathSync(rawPath);
+        if (!fs.statSync(real).isDirectory()) throw new Error('不是目录');
+      } catch (error) {
+        throw new Error(`无法监听：${(error as Error).message}`, { cause: error });
+      }
+      if (runtime.watchers.has(real)) return true;
+      const watcher = fs.watch(real, { persistent: false }, (eventType, filename) => {
+        runtime.peer?.notify('event/fileChanged', {
+          path: real,
+          filename: filename ? String(filename) : null,
+          eventType,
+        });
+      });
+      watcher.on('error', () => { runtime.watchers.delete(real); });
+      runtime.watchers.set(real, watcher);
+      return true;
+    }
+    case 'host/fs.unwatch': {
+      const rawPath = typeof p.path === 'string' ? p.path : '';
+      try {
+        const real = fs.realpathSync(rawPath);
+        runtime.watchers.get(real)?.close();
+        runtime.watchers.delete(real);
+      } catch { /* 已不存在 */ }
+      return true;
+    }
+    case 'plugin/ui.message': {
+      this.opts.onMessage?.(id, params);
+      return null;
     }
     case 'host/notification.show': {
       const message = typeof p.message === 'string' ? p.message : String(p.title ?? '');

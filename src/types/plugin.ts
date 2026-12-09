@@ -38,7 +38,7 @@ export interface PluginManifest {
   version: string;
   apiVersion: string;
   engines?: { hoshineko?: string };
-  backend?: { kind: 'js'; entry: string; autoRestart?: boolean };
+  backend?: { kind: 'js' | 'native'; entry: string; autoRestart?: boolean };
   contributes: {
     views: PluginViewContribution[];
     commands: PluginCommandContribution[];
@@ -48,7 +48,7 @@ export interface PluginManifest {
   permissions: string[];
 }
 
-export type PluginRuntimeStatus = 'stopped' | 'starting' | 'running' | 'crashed' | 'ui-only';
+export type PluginRuntimeStatus = 'stopped' | 'starting' | 'running' | 'crashed' | 'ui-only' | 'incompatible';
 
 export interface PluginInfo {
   manifest: PluginManifest;
@@ -65,3 +65,36 @@ export type PluginCallResult =
 export type PluginConfigResult =
   | { ok: true; value?: unknown }
   | { ok: false; error: string };
+
+/**
+ * 插件安装错误分类（与主进程 `electron/plugins/archive.ts` 的 `InstallErrorCode` 对应）。
+ *
+ * 渲染层按 `code` 选择本地化文案，`error` 只用于补充细节。
+ */
+export type PluginInstallErrorCode =
+  | 'format'
+  | 'limit'
+  | 'unsafe-path'
+  | 'unsupported'
+  | 'integrity'
+  | 'aborted'
+  | 'timeout'
+  | 'io'
+  | 'manifest'
+  | 'incompatible'
+  | 'exists'
+  | 'refresh'
+  | 'invalid-argument'
+  | 'not-found'
+  | 'busy'
+  | 'unknown';
+
+/** 插件安装失败（IPC 返回；`ok` 恒为 false 便于与成功结果区分） */
+export interface PluginInstallFailure {
+  ok: false;
+  code: PluginInstallErrorCode;
+  error: string;
+}
+
+/** 插件安装结果：成功是 `PluginInfo`，失败带分类 */
+export type PluginInstallResult = PluginInfo | PluginInstallFailure;
