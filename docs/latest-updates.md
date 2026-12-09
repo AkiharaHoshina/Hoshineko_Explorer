@@ -1,5 +1,17 @@
 # 更新日志
 
+## v5.2.1018 — 单实例版本弹窗本地化修复
+
+- 版本号升至 `5.2.1018`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1018.AppImage` / `HoshinekoFM-5.2.1018-size.AppImage`。
+- **修复预检弹窗固定显示英文**：预检在 Electron `ready` 之前执行，
+  `app.getLocale()` 此时可能只返回 `en-US`。现在 `settings.locale` 为
+  `auto`/缺失时，先按 GNU gettext 顺序读取 `LANGUAGE` → `LC_ALL` →
+  `LC_MESSAGES` → `LANG`，再回落 `app.getLocale()`。
+- 已实测系统 `LANGUAGE=zh_CN:zh` / `LC_ALL=zh_CN.UTF-8` 下，zenity 文案为
+  「另一个 Hoshineko 实例仍在运行……杀死旧实例/取消」。
+- 单测补充 `resolveSystemLocale` 的优先级、地区分隔符与 `C`/`POSIX` 回落。
+
 ## v5.2.1017 — 系统集成：杀死当前实例并退出
 
 - 版本号升至 `5.2.1017`；AppImage 产物名变为

@@ -79,6 +79,26 @@ const STRINGS: Record<string, InstanceMismatchStrings> = {
 export const INSTANCE_LOCALES = Object.keys(STRINGS);
 
 /**
+ * 从进程环境读取系统语言（主进程在 app ready 之前 `app.getLocale()`
+ * 可能只返回 en-US，不能作为 auto 的唯一来源）。
+ *
+ * 优先级遵循 GNU gettext：`LANGUAGE` → `LC_ALL` → `LC_MESSAGES` → `LANG`。
+ *
+ * @param env - 进程环境（通常 process.env）。
+ * @returns 归一化前的语言代码；没有可用值时返回空串。
+ */
+export function resolveSystemLocale(env: Record<string, string | undefined>): string {
+  for (const key of ['LANGUAGE', 'LC_ALL', 'LC_MESSAGES', 'LANG']) {
+    const raw = env[key]?.trim();
+    if (!raw) continue;
+    const first = raw.split(':')[0].split('.')[0].replace(/_/g, '-');
+    if (!first || first === 'C' || first === 'POSIX') continue;
+    return first;
+  }
+  return '';
+}
+
+/**
  * 归一化语言代码：精确匹配 → 大小写/`_` 兼容 → 语言前缀 → en-US。
  *
  * @param raw - 配置里的 locale、'auto' 或 app.getLocale()。

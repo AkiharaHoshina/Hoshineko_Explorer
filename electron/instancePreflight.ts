@@ -17,6 +17,7 @@ import * as path from 'node:path';
 import {
   formatInstanceMismatchMessage,
   instanceMismatchStrings,
+  resolveSystemLocale,
 } from './instancePreflightText';
 
 /** 预检结果：继续正常启动，或退出（用户取消/无法杀死旧实例）。 */
@@ -160,7 +161,9 @@ function readConfiguredLocale(): string {
     const locale = raw.values?.['settings.locale'];
     if (typeof locale === 'string' && locale !== 'auto') return locale;
   } catch { /* 回落系统语言 */ }
-  return app.getLocale();
+  // app.getLocale() 在 ready 之前可能只返回 en-US；先看 LANGUAGE/LC_ALL/LANG。
+  const systemLocale = resolveSystemLocale(process.env);
+  return systemLocale || app.getLocale();
 }
 
 /**

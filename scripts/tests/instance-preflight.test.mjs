@@ -10,6 +10,7 @@ import {
   formatInstanceMismatchMessage,
   instanceMismatchStrings,
   resolveInstanceLocale,
+  resolveSystemLocale,
 } from '../../dist-electron/instancePreflightText.js';
 
 test('12 种语言的预检文案完整', () => {
@@ -36,4 +37,15 @@ test('预检消息占位符', () => {
     formatInstanceMismatchMessage('{old} -> {new}', '5.2.1016', '5.2.1015'),
     '5.2.1015 -> 5.2.1016',
   );
+});
+
+test('系统语言环境优先级与归一化', () => {
+  assert.equal(
+    resolveSystemLocale({ LANGUAGE: 'zh_CN:zh', LC_ALL: 'en_US.UTF-8', LANG: 'en_US.UTF-8' }),
+    'zh-CN',
+  );
+  assert.equal(resolveSystemLocale({ LC_ALL: 'zh_CN.UTF-8', LANG: 'en_US.UTF-8' }), 'zh-CN');
+  assert.equal(resolveSystemLocale({ LC_MESSAGES: 'ja_JP.UTF-8' }), 'ja-JP');
+  assert.equal(resolveSystemLocale({ LANG: 'C.UTF-8' }), '');
+  assert.equal(resolveSystemLocale({}), '');
 });
