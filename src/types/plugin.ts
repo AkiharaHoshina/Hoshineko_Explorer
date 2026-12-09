@@ -55,6 +55,10 @@ export interface PluginInfo {
   enabled: boolean;
   status: PluginRuntimeStatus;
   error?: string;
+  /** 来自 plugins-dev.json 的开发插件（GUI only） */
+  dev?: boolean;
+  /** 开发 generation：UI URL 缓存失效与后端重启 */
+  devGeneration?: number;
 }
 
 /** 插件后端调用结果（IPC 包装，避免把异常序列化成字符串） */

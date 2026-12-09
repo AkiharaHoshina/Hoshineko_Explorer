@@ -1,6 +1,6 @@
 # @hoshineko/plugin-cli
 
-HoshinekoFM 插件开发 CLI（P0-B）：`create` / `build` / `pack` / `doctor`。
+HoshinekoFM 插件开发 CLI（P0-B）：`create` / `build` / `pack` / `doctor` / `link` / `unlink` / `dev` / `test`。
 
 - 构建器：esbuild（UI 走运行时 shim，后端内联 SDK）
 - 产物：`dist/` 是**可直接安装的插件目录**；`pack` 额外产出 zip + SHA-256 旁车
@@ -14,8 +14,13 @@ HoshinekoFM 插件开发 CLI（P0-B）：`create` / `build` / `pack` / `doctor`�
 | `build` | 构建到 `dist/`（唯一临时目录 → 备份旧产物 → 提升；失败不丢旧产物） |
 | `pack` | 干净构建 + 规范权限/时间戳/顺序 → `<id>-<version>.zip` + `.sha256` + `integrity.json` |
 | `doctor` | 只读诊断：Node、esbuild、manifest、源入口、`zip`/`unzip`、既有 dist 一致性 |
+| `link` | 构建并登记 dev 注册表（`plugins-dev.json`）；宿主按 `generation` 重载 |
+| `unlink` | 从 dev 注册表移除（`--id` 或 `--root`） |
+| `dev` | 构建/登记后监听源码，debounce 重建并递增 generation；Ctrl+C 移除登记 |
+| `test` | `doctor` + 构建 |
 
-选项：`--root <dir>`（build/pack/doctor）、`--out <dir>`（build）、`--out-file <zip>`（pack）、
+选项：`--root <dir>`（build/pack/doctor/link/dev/test）、`--out <dir>`（build/link/dev）、
+`--out-file <zip>`（pack）、`--registry <file>`（link/unlink/dev）、`--id <id>`（unlink）、
 `create --template/--id/--name`。
 
 ## 工程结构（create 生成）
@@ -88,7 +93,8 @@ alias 到宿主 `api.React` / `api.createRoot` 的绑定；**作者模块由入�
 
 ## 当前限制
 
-- `dev` / `link` / `test` 命令尚未实现（设计见 `docs/插件工具链设计.md` §6.4–6.6）。
+- `dev` 是 generation 重载（UI 重挂载 + 后端重启），不是 HMR；暂无聚合日志/独立 dev 宿主。
+- dev 条目当前覆盖同 id 安装目录（MVP），不是设计稿里的「正式插件不被遮蔽」。
 - 配置只支持 JS 对象（不执行 TS 配置）；没有跨语言 adapter。
 - 未发布 npm：在宿主仓库内用 `node packages/plugin-cli/src/cli.js …` 或
   `pnpm --filter @hoshineko/plugin-cli exec hoshineko-plugin …`。

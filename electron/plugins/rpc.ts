@@ -63,6 +63,59 @@ export interface RpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
+
+/** 带稳定错误码的 RPC 错误；可跨 JSON-RPC 边界保留 code/data。 */
+export class RpcError extends Error {
+  /** 稳定 JSON-RPC 错误码 */
+  readonly code: number;
+  /** 可选结构化细节（必须是 JSON 值；不可序列化时发送前丢弃） */
+  readonly data?: unknown;
+
+  /**
+   * @param code - 稳定错误码。
+   * @param message - 人类可读描述。
+   * @param data - 可选结构化细节。
+   */
+  constructor(code: number, message: string, data?: unknown) {
+    super(message);
+    this.name = 'RpcError';
+    this.code = code;
+    this.data = data;
+  }
+}
+
+/** 把任意异常转成 JSON-RPC error 对象。 */
+function toRpcErrorObject(error: unknown): { code: number; message: string; data?: unknown } {
+  let result: { code: number; message: string; data?: unknown };
+  if (error instanceof RpcError) {
+    result = error.data === undefined
+      ? { code: error.code, message: error.message }
+      : { code: error.code, message: error.message, data: error.data };
+  } else if (error instanceof Error) {
+    result = { code: -32603, message: error.message };
+  } else {
+    result = { code: -32603, message: String(error) };
+  }
+  if (result.data !== undefined) {
+    try {
+      JSON.stringify(result.data);
+    } catch {
+      delete result.data;
+    }
+  }
+  return result;
+}
+
+/** JSON-RPC 请求/响应 id 的合法类型（不允许布尔/对象/数组）。 */
+function isValidId(id: unknown): id is number | string {
+  return typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+}
+
+/** pending 的键（严格区分数字 id 与字符串 id：`1` ≠ `"1"`）。 */
+function idKey(id: number | string): string {
+  return `${typeof id === 'number' ? 'n' : 's'}:${String(id)}`;
+}
+
 /** 方法处理器：收到对端请求时调用 */
 export type RpcHandler = (method: string, params: unknown) => Promise<unknown> | unknown;
 
@@ -74,7 +127,7 @@ export type RpcHandler = (method: string, params: unknown) => Promise<unknown> |
  */
 export class RpcPeer {
   private nextId = 1;
-  private readonly pending = new Map<number, {
+  private readonly pending = new Map<string, {
     resolve: (value: unknown) => void;
     reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>;
@@ -107,18 +160,20 @@ export class RpcPeer {
   }
 
   private async dispatch(message: unknown): Promise<void> {
-    if (!message || typeof message !== 'object') return;
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return;
     const msg = message as Record<string, unknown>;
     // 对端请求
     if (typeof msg.method === 'string' && msg.id !== undefined) {
+      if (!isValidId(msg.id)) return;
       try {
         const result = await this.handler(msg.method, msg.params);
-        this.send({ jsonrpc: '2.0', id: msg.id as number | string, result });
+        // JSON.stringify 会丢掉 undefined 的 result，导致对端收到非法响应。
+        this.send({ jsonrpc: '2.0', id: msg.id, result: result === undefined ? null : result });
       } catch (error) {
         this.send({
           jsonrpc: '2.0',
-          id: msg.id as number | string,
-          error: { code: -32000, message: (error as Error)?.message ?? String(error) },
+          id: msg.id,
+          error: toRpcErrorObject(error),
         });
       }
       return;
@@ -133,28 +188,44 @@ export class RpcPeer {
       return;
     }
     // 对端响应
-    if (msg.id !== undefined) {
-      const id = typeof msg.id === 'number' ? msg.id : Number(msg.id);
-      const pending = this.pending.get(id);
-      if (!pending) return;
-      this.pending.delete(id);
-      clearTimeout(pending.timer);
-      if (msg.error && typeof msg.error === 'object') {
-        const e = msg.error as { message?: string };
-        pending.reject(new Error(e.message ?? '插件请求失败'));
-      } else {
-        pending.resolve(msg.result);
-      }
+    if (msg.id === undefined || !isValidId(msg.id)) return;
+    const key = idKey(msg.id);
+    const pending = this.pending.get(key);
+    if (!pending) return;
+    const hasError = msg.error !== undefined && msg.error !== null;
+    const hasResult = Object.prototype.hasOwnProperty.call(msg, 'result');
+    this.pending.delete(key);
+    clearTimeout(pending.timer);
+    if (hasError && hasResult) {
+      pending.reject(new RpcError(-32603, '响应同时包含 result 和 error'));
+      return;
     }
+    if (!hasError && !hasResult) {
+      pending.reject(new RpcError(-32603, '响应缺少 result/error'));
+      return;
+    }
+    if (hasError) {
+      const error = msg.error as { code?: unknown; message?: unknown; data?: unknown };
+      const code = typeof error?.code === 'number' ? error.code : -32603;
+      pending.reject(new RpcError(code, String(error?.message ?? '插件请求失败'), error?.data));
+      return;
+    }
+    pending.resolve(msg.result);
   }
 
-  /** 发送原始消息（编码失败/已关闭时忽略） */
-  private send(value: RpcResponse | RpcRequest | RpcNotification): void {
-    if (this.closed || this.socket.destroyed) return;
+  /**
+   * 发送原始消息；编码/写入失败时关闭连接并拒绝 pending。
+   *
+   * @returns 是否写入成功。
+   */
+  private send(value: RpcResponse | RpcRequest | RpcNotification): boolean {
+    if (this.closed || this.socket.destroyed) return false;
     try {
       this.socket.write(encodeFrame(value));
-    } catch {
-      /* 写失败由 close 事件收尾 */
+      return true;
+    } catch (error) {
+      this.close(error as Error);
+      return false;
     }
   }
 
@@ -163,12 +234,17 @@ export class RpcPeer {
     if (this.closed) return Promise.reject(new Error('插件连接已关闭'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
+      const key = idKey(id);
       const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`插件请求超时：${method}`));
+        this.pending.delete(key);
+        reject(new RpcError(-32603, `插件请求超时：${method}`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      this.send({ jsonrpc: '2.0', id, method, params });
+      this.pending.set(key, { resolve, reject, timer });
+      if (!this.send({ jsonrpc: '2.0', id, method, params })) {
+        clearTimeout(timer);
+        this.pending.delete(key);
+        reject(new Error('插件连接已关闭'));
+      }
     });
   }
 

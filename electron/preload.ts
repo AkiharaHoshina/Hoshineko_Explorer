@@ -14,6 +14,55 @@ interface ObjectWriteEventPayload {
   nice?: number;
 }
 
+/**
+ * 插件 UI 消息订阅（单 ipcRenderer 监听 + 按 pluginId 分发）。
+ *
+ * 每个插件视图都调用 `onPluginUiMessage`；若每次直接 `ipcRenderer.on`，
+ * 反复挂载/订阅会撞 EventEmitter 监听上限并泄漏。这里只保留一个底层
+ * 监听器，按插件 id 分发给当前订阅者。
+ */
+const pluginUiMessageListeners = new Map<string, Set<(payload: unknown) => void>>();
+let pluginUiMessageDispatcherAttached = false;
+
+function ensurePluginUiMessageDispatcher(): void {
+  if (pluginUiMessageDispatcherAttached) return;
+  pluginUiMessageDispatcherAttached = true;
+  ipcRenderer.on('plugin:ui-message', (_event, pluginId: string, payload: unknown) => {
+    const listeners = pluginUiMessageListeners.get(pluginId);
+    if (!listeners) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener(payload);
+      } catch (error) {
+        console.error('[plugin] UI 消息处理器失败：', error);
+      }
+    }
+  });
+}
+
+/**
+ * 订阅指定插件的后端主动消息。
+ *
+ * @param pluginId - 插件 id。
+ * @param callback - 收到 `plugin/ui.message` 时调用。
+ * @returns 取消订阅函数。
+ */
+function subscribePluginUiMessage(pluginId: string, callback: (payload: unknown) => void): () => void {
+  ensurePluginUiMessageDispatcher();
+  let listeners = pluginUiMessageListeners.get(pluginId);
+  if (!listeners) {
+    listeners = new Set();
+    pluginUiMessageListeners.set(pluginId, listeners);
+  }
+  listeners.add(callback);
+  return () => {
+    const current = pluginUiMessageListeners.get(pluginId);
+    if (!current) return;
+    current.delete(callback);
+    if (current.size === 0) pluginUiMessageListeners.delete(pluginId);
+  };
+}
+
 /** 插件直连通道的帧上限（与宿主 RPC 一致） */
 const DIRECT_FRAME_MAX = 4 * 1024 * 1024;
 
@@ -243,13 +292,7 @@ contextBridge.exposeInMainWorld('electron', {
     if (!info.ok || !info.path || !info.token) throw new Error(info.error ?? '插件未提供直连通道');
     return openDirectChannel({ path: info.path, token: info.token, pluginId: id });
   },
-  onPluginUiMessage: (pluginId: string, callback: (payload: unknown) => void) => {
-    const handler = (_: Electron.IpcRendererEvent, id: string, payload: unknown) => {
-      if (id === pluginId) callback(payload);
-    };
-    ipcRenderer.on('plugin:ui-message', handler);
-    return () => ipcRenderer.removeListener('plugin:ui-message', handler);
-  },
+  onPluginUiMessage: subscribePluginUiMessage,
   onPluginsChanged: (callback: (list: unknown[]) => void) => {
     const handler = (_: Electron.IpcRendererEvent, list: unknown[]) => callback(list);
     ipcRenderer.on('plugins:changed', handler);

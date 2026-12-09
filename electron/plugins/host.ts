@@ -37,6 +37,10 @@ export interface PluginInfo {
   status: PluginRuntimeStatus;
   /** 最近一次错误（启动失败/崩溃原因） */
   error?: string;
+  /** 来自 plugins-dev.json 的开发插件（only GUI） */
+  dev?: boolean;
+  /** 开发 generation（UI URL 缓存失效/后端重启用） */
+  devGeneration?: number;
 }
 
 /** 安装失败（`code` 供渲染层 i18n；`error` 保留具体细节） */
@@ -67,6 +71,8 @@ export interface PluginHostOptions {
   hostVersion: () => string;
   /** 插件后端主动推给 UI 的消息（plugin/ui.message） */
   onMessage?: (pluginId: string, payload: unknown) => void;
+  /** 开发插件注册表（GUI only；不传则禁用 dev 插件） */
+  devRegistryFile?: string;
 }
 
 /** 单个插件的运行实例 */
@@ -89,6 +95,8 @@ interface PluginRuntime {
   stopping: boolean;
   /** host/fs.watch 的目录监听句柄 */
   watchers: Map<string, fs.FSWatcher>;
+  /** 开发插件 generation（undefined = 安装目录插件） */
+  devGeneration?: number;
 }
 
 /** 安装 staging 目录前缀：`.` 开头，`list()` 会跳过，不会被当成插件 */
@@ -133,6 +141,32 @@ function safeDirName(id: string): string {
   return id.replace(/[^A-Za-z0-9._-]/g, '_');
 }
 
+/** dev 注册表条目（CLI 写入；host 只读）。 */
+interface DevRegistryEntry {
+  out: string;
+  generation: number;
+}
+
+/** 读取 dev 注册表；坏文件/坏条目静默跳过。 */
+function readDevRegistry(file: string | undefined): Map<string, DevRegistryEntry> {
+  const out = new Map<string, DevRegistryEntry>();
+  if (!file) return out;
+  const raw = readJson(file);
+  if (!raw || typeof raw !== 'object') return out;
+  const plugins = (raw as { plugins?: unknown }).plugins;
+  if (!plugins || typeof plugins !== 'object' || Array.isArray(plugins)) return out;
+  for (const [id, value] of Object.entries(plugins)) {
+    if (!value || typeof value !== 'object') continue;
+    const entry = value as Record<string, unknown>;
+    if (typeof entry.out !== 'string' || !entry.out || !path.isAbsolute(entry.out)) continue;
+    const generation = typeof entry.generation === 'number' && Number.isFinite(entry.generation)
+      ? Math.floor(entry.generation)
+      : 0;
+    out.set(id, { out: entry.out, generation });
+  }
+  return out;
+}
+
 /**
  * 插件管理器。
  */
@@ -141,6 +175,8 @@ export class PluginHost {
   private readonly enabled = new Set<string>();
   private readonly opts: PluginHostOptions;
   private stateLoaded = false;
+  private devWatch: fs.StatWatcher | null = null;
+  private devWatchTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(opts: PluginHostOptions) {
     this.opts = opts;
@@ -149,7 +185,7 @@ export class PluginHost {
   /** 扫描插件目录并加载启用状态（幂等） */
   list(): PluginInfo[] {
     this.ensureStateLoaded();
-    const found = new Map<string, { manifest: PluginManifest; dir: string }>();
+    const found = new Map<string, { manifest: PluginManifest; dir: string; devGeneration?: number }>();
     if (fs.existsSync(this.opts.pluginsDir)) {
       for (const entry of fs.readdirSync(this.opts.pluginsDir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
@@ -162,6 +198,15 @@ export class PluginHost {
       }
     }
 
+    // 开发插件注册表：GUI 专用；dev 条目覆盖同 id 安装目录（MVP 语义）
+    const devEntries = readDevRegistry(this.opts.devRegistryFile);
+    for (const [id, entry] of devEntries) {
+      const dir = path.resolve(entry.out);
+      const result = parsePluginManifest(readJson(path.join(dir, 'manifest.json')));
+      if (!result.ok || result.manifest.id !== id) continue;
+      found.set(id, { manifest: result.manifest, dir, devGeneration: entry.generation });
+    }
+
     for (const id of [...this.runtimes.keys()]) {
       if (!found.has(id)) {
         this.stopPlugin(id);
@@ -170,12 +215,16 @@ export class PluginHost {
     }
 
     const infos: PluginInfo[] = [];
-    for (const [id, { manifest, dir }] of found) {
+    for (const [id, { manifest, dir, devGeneration }] of found) {
       const existing = this.runtimes.get(id);
       if (existing) {
+        const devChanged = existing.devGeneration !== devGeneration || existing.dir !== dir;
         existing.info.manifest = manifest;
         existing.dir = dir;
-        // 门控：清单变化后即时反映兼容性（不主动杀已运行进程；停用/启用会重新走 startPlugin）
+        existing.devGeneration = devGeneration;
+        existing.info.dev = devGeneration !== undefined;
+        existing.info.devGeneration = devGeneration;
+        // 门控：清单变化后即时反映兼容性
         const compat = this.checkManifest(manifest);
         if (!compat.ok) {
           existing.info.status = 'incompatible';
@@ -184,6 +233,7 @@ export class PluginHost {
           existing.info.status = manifest.backend ? 'stopped' : 'ui-only';
           existing.info.error = undefined;
         }
+        if (devChanged && existing.info.enabled) this.restartRuntime(existing);
         infos.push(existing.info);
         continue;
       }
@@ -194,8 +244,11 @@ export class PluginHost {
           enabled: this.enabled.has(id),
           status: compat.ok ? (manifest.backend ? 'stopped' : 'ui-only') : 'incompatible',
           ...(compat.ok ? {} : { error: compat.message }),
+          dev: devGeneration !== undefined,
+          ...(devGeneration !== undefined ? { devGeneration } : {}),
         },
         dir,
+        devGeneration,
         peer: null,
         socket: null,
         child: null,
@@ -221,6 +274,7 @@ export class PluginHost {
     for (const info of this.list()) {
       if (info.enabled) this.startPlugin(info.manifest.id);
     }
+    this.watchDevRegistry();
   }
 
   /** 设置启用状态并启停 */
@@ -500,8 +554,33 @@ export class PluginHost {
   /** 向所有运行中的插件广播事件 */
   /** 停止所有插件并清理 socket（退出用） */
   stopAll(): void {
+    if (this.devWatch) {
+      fs.unwatchFile(this.opts.devRegistryFile ?? '', this.onDevRegistryChanged);
+      this.devWatch = null;
+    }
+    if (this.devWatchTimer) {
+      clearTimeout(this.devWatchTimer);
+      this.devWatchTimer = null;
+    }
     for (const id of [...this.runtimes.keys()]) this.stopPlugin(id);
   }
+
+  /** 监听 dev 注册表（CLI link/dev 写入），变更后重扫并广播。 */
+  private watchDevRegistry(): void {
+    const file = this.opts.devRegistryFile;
+    if (!file || this.devWatch) return;
+    this.devWatch = fs.watchFile(file, { interval: 300 }, this.onDevRegistryChanged);
+  }
+
+  /** dev 注册表变化回调（节流，避免构建产生多次重扫）。 */
+  private readonly onDevRegistryChanged = (): void => {
+    if (this.devWatchTimer) clearTimeout(this.devWatchTimer);
+    this.devWatchTimer = setTimeout(() => {
+      this.devWatchTimer = null;
+      this.list();
+      this.opts.onChange();
+    }, 150);
+  };
 
   /** 启用状态文件 */
   private ensureStateLoaded(): void {
@@ -546,6 +625,27 @@ export class PluginHost {
       hostVersion: this.opts.hostVersion(),
       hostApiVersion: PLUGIN_API_VERSION,
     });
+  }
+
+  /**
+   * 重启一个运行中的插件（dev generation 变化）：更新 info 后停旧进程，
+   * 等其退出再启动。子进程退出事件会先由 startPlugin 注册的处理器清空。
+   */
+  private restartRuntime(runtime: PluginRuntime): void {
+    const id = runtime.info.manifest.id;
+    const child = runtime.child;
+    this.stopPlugin(id);
+    const start = (): void => {
+      if (!runtime.info.enabled) return;
+      runtime.stopping = false;
+      this.startPlugin(id);
+      this.opts.onChange();
+    };
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.once('exit', start);
+    } else {
+      start();
+    }
   }
 
   /** 启动一次后端进程 */

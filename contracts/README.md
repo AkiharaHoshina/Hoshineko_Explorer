@@ -52,22 +52,22 @@
 | `backend.autoRestart` 非布尔 | 拒绝 | `!== false` 即视为 true | 同上 |
 | `contributes` 非对象 | 拒绝 | 视为空集合 | 同上 |
 | `settings` 单项非法 | 拒绝整个 manifest | 单项丢弃、其余保留 | 同上 |
-| JSON-RPC 信封 | 校验 `jsonrpc` / id 类型 / `result` 与 `error` 互斥 | 未校验；响应 id 被 `Number()` 强转后匹配 | **实现待修**（见 §已知实现缺陷） |
+| JSON-RPC 信封 | 校验 `jsonrpc` / id 类型 / `result` 与 `error` 互斥 | 已校验 id 类型与 result/error 互斥；不强制 `jsonrpc` 字段 | 已对齐（v5.2.1019） |
 | `host/config.set` 返回值 | boolean `true` | 返回 `true` | 已对齐（本轮修契约） |
 | `host/notification.show` 返回值 | boolean `true` | 返回 `true` | 已对齐（本轮修契约） |
 | `plugin/ping` 结果 | 建议 `"pong"` | 只要求有响应，不校验值 | 实现不校验；SDK 建议回 pong |
 | `event/configChanged` | 通知，`{ key, value }` 或 `{ config }` | 两种形态都发（单键 + 激活后快照） | P0-B 补入契约（此前漏记） |
 
-## 已知实现缺陷（与契约无关，待单独修）
+## 已修复的实现缺陷（v5.2.1019）
 
-| # | 位置 | 问题 | 影响 |
+以下 4 条 v1/v1.5 既有问题已修复，并由 `scripts/tests/plugin-rpc.test.mjs` 守护：
+
+| # | 位置 | 原问题 | 现状 |
 | --- | --- | --- | --- |
-| 1 | `electron/plugins/rpc.ts` dispatch 的 catch | 处理异常一律转成 `-32000` | 插件无法区分「方法不存在 / 权限拒绝 / 内部错误」 |
-| 2 | `electron/plugins/rpc.ts` 响应分支 | 只取 `error.message`，丢失 `code` / `data` | 调用方只能读字符串，错误不可编程判断 |
-| 3 | `electron/plugins/rpc.ts` `send()` | 编码/写入失败被吞掉，不主动 close | 请求只能等到超时；pending 泄漏到超时 |
-| 4 | `electron/plugins/rpc.ts` 响应分支 | `Number(msg.id)` 强转字符串 id；不校验信封 | 与字符串 id 对端不兼容；非法消息可能被误当响应 |
-
-这 4 条属 v1/v1.5 既有实现，P0-A 不修；修时需要补 e2e（错误码跨语言、超时与关闭竞态）。
+| 1 | `electron/plugins/rpc.ts` dispatch catch | 异常一律 `-32000` | `RpcError.code/data` 透传；普通异常 `-32603` |
+| 2 | 响应分支 | 只取 `error.message` | 保留 `code` / `data`，非法 `error` 归 `-32603` |
+| 3 | `send()` | 编码/写入失败被吞 | 失败立即 close 并拒绝 pending |
+| 4 | 响应分支 | `Number(msg.id)` 强转、不校验信封 | 数字/字符串 id 严格分键；result/error 互斥校验 |
 
 ## 版本
 

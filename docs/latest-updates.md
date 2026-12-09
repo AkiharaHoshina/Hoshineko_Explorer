@@ -1,5 +1,39 @@
 # 更新日志
 
+## v5.2.1020 — 插件 dev 注册表 / 生成式热重载
+
+- 版本号升至 `5.2.1020`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1020.AppImage` / `HoshinekoFM-5.2.1020-size.AppImage`。
+- **CLI 新增 `link` / `unlink` / `dev` / `test`**：
+  - `link` 构建并登记到 `$XDG_CONFIG_HOME/HoshinekoFM/plugins-dev.json`（可用 `--registry` 覆盖）；
+  - `dev` 初始构建后监听项目源码，debounce 重建并递增 generation，Ctrl+C 移除登记；
+  - `unlink` 按 id/root 移除；`test` = doctor + 构建。
+- **宿主 dev 加载**：GUI 读取 dev 注册表（service 模式不加载），dev 条目按构建产物目录加载，
+  带 `dev` / `devGeneration` 字段；注册表变化（watchFile）后重扫并广播。
+- **热重载**：
+  - UI 的模块 URL 追加 `?dev=<generation>`，绕过 dynamic import 缓存；PluginView 按新的
+    `plugins` 广播重挂载。
+  - generation 变化时后端停旧进程，退出后启动新进程（含 SIGKILL 兜底）。
+- 新增 e2e 139（UI + 后端 generation 热重载）与 CLI link/dev、宿主 dev 注册表单测。
+- **当前 MVP 语义**：dev 条目覆盖同 id 安装目录；dev 仍是完整重挂载/重启，不是 HMR；
+  dev 日志聚合、dev 独立宿主、同 id 更新事务仍待后续。
+
+## v5.2.1019 — 插件 RPC 协议正确性 / UI 消息单监听
+
+- 版本号升至 `5.2.1019`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1019.AppImage` / `HoshinekoFM-5.2.1019-size.AppImage`。
+- **RPC 错误语义**：新增 `RpcError`；插件方法抛出的 `code`/`data` 原样跨
+  JSON-RPC 传递；普通异常归为 `-32603`，不再一律 `-32000` 且只留 message。
+- **响应信封**：同时含 `result`/`error`、两者都没有的响应按协议错误拒绝；
+  `undefined` result 编码为 `null`，不再产生缺 result 的非法响应。
+- **id 严格性**：pending 按「数字/字符串」分键，取消 `Number()` 强转。
+- **发送失败**：编码/写入失败立即 close 并拒绝 pending，不再静默等到超时。
+- **preload 插件 UI 消息**：`onPluginUiMessage` 改为单 `ipcRenderer` 监听 +
+  按 pluginId 分发，修复重复订阅的 MaxListeners/泄漏风险。
+- 新增 `scripts/tests/plugin-rpc.test.mjs`（错误码/data、undefined result、
+  字符串 id 不匹配、非法响应、断线 pending）；`test:plugins-host` 42 项通过。
+- `contracts/README.md` 的 4 条已知 RPC 缺陷标记为已修复；e2e 129/131/132/133 回归通过。
+
 ## v5.2.1018 — 单实例版本弹窗本地化修复
 
 - 版本号升至 `5.2.1018`；AppImage 产物名变为

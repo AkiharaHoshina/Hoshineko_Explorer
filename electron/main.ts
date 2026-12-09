@@ -508,6 +508,7 @@ const pluginHost = new PluginHost({
   pluginsDir: PLUGINS_DIR,
   dataDir: PLUGIN_DATA_DIR,
   stateFile: PLUGIN_STATE_FILE,
+  devRegistryFile: SERVICE_ONLY_MODE ? undefined : path.join(CONFIG_DIR, 'plugins-dev.json'),
   getConfigValue: (key) => configStore.get(key),
   setConfigValue: (key, value) => {
     const result = configStore.set({ [key]: value });

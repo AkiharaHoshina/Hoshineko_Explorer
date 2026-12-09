@@ -12,6 +12,7 @@ import { createPlugin } from '../src/commands/create.js';
 import { doctor } from '../src/commands/doctor.js';
 import { buildPlugin } from '../src/lib/build.js';
 import { packPlugin, verifyZipEntries } from '../src/lib/pack.js';
+import { devProject, linkProject, readRegistry, unlinkProject } from '../src/lib/dev.js';
 
 /**
  * 在临时目录里创建工程。
@@ -164,4 +165,44 @@ test('doctor 通过新建工程，缺少 manifest 时失败', async () => {
   const bad = await doctor({ root: empty });
   assert.equal(bad.ok, false);
   assert.ok(bad.errors.some((line) => line.includes('缺少 manifest')));
+});
+
+test('link / unlink 维护 dev 注册表并递增 generation', async () => {
+  const project = makeProject();
+  const out = path.join(project.root, 'devdist');
+  const registryFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-cli-reg-')), 'plugins-dev.json');
+  const first = await linkProject({ root: project.root, out, registryFile });
+  assert.equal(first.id, 'dev.test.cli');
+  assert.equal(first.generation, 1);
+  assert.deepEqual(readRegistry(registryFile).plugins[first.id], { out: path.resolve(out), generation: 1 });
+
+  const second = await linkProject({ root: project.root, out, registryFile });
+  assert.equal(second.generation, 2);
+  const removed = unlinkProject({ id: first.id, registryFile });
+  assert.equal(removed.removed, true);
+  assert.equal(readRegistry(registryFile).plugins[first.id], undefined);
+});
+
+test('dev 监听源码重建并递增 generation，停止时移除登记', async () => {
+  const project = makeProject();
+  const registryFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hoshineko-cli-devreg-')), 'plugins-dev.json');
+  const handle = await devProject({ root: project.root, registryFile, log: () => {} });
+  try {
+    const first = readRegistry(registryFile).plugins['dev.test.cli'];
+    assert.equal(first.generation, 1);
+    fs.writeFileSync(
+      path.join(project.root, 'src/ui/main.jsx'),
+      'export default function App() { return <div>changed</div>; }\n',
+    );
+    const deadline = Date.now() + 5000;
+    let generation = first.generation;
+    while (Date.now() < deadline && generation <= 1) {
+      await new Promise((r) => setTimeout(r, 100));
+      generation = readRegistry(registryFile).plugins['dev.test.cli']?.generation ?? generation;
+    }
+    assert.ok(generation > 1, `源码变更后 generation 应递增（实际 ${generation}）`);
+  } finally {
+    handle.stop();
+  }
+  assert.equal(readRegistry(registryFile).plugins['dev.test.cli'], undefined);
 });

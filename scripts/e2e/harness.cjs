@@ -364,6 +364,7 @@ function registerIpc() {
     pluginsDir,
     dataDir: process.env.HOSHINEKO_PLUGIN_DATA_DIR || path.join(app.getPath('userData'), 'plugins-data'),
     stateFile: path.join(configDir, 'plugins-state.json'),
+    devRegistryFile: process.env.HOSHINEKO_DEV_REGISTRY || path.join(configDir, 'plugins-dev.json'),
     getConfigValue: (key) => configStore.get(key),
     setConfigValue: (key, value) => {
       const result = configStore.set({ [key]: value });
@@ -387,6 +388,7 @@ function registerIpc() {
     },
   });
   require(path.join(DIST_ELECTRON, 'handlers/plugins.js')).registerPluginHandlers(harnessPluginHost);
+  harnessPluginHost.startAll();
 
   const { CONFIG_KEYS } = require(path.join(DIST_ELECTRON, 'config/schema.js'));
   // 种配置助手：走真实 store 校验与广播（等价于「用户上次会话改过这个键」）
