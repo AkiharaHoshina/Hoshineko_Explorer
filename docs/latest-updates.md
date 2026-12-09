@@ -1,5 +1,23 @@
 # 更新日志
 
+## v5.2.1016 — 启动前单实例版本预检
+
+- 版本号升至 `5.2.1016`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1016.AppImage` / `HoshinekoFM-5.2.1016-size.AppImage`。
+- **新实例在请求单实例锁之前自检旧实例版本**：读 userData 下 `SingletonLock`
+  得到旧 PID，再读 `/proc/<pid>/exe` 旁的 `resources/app.asar/package.json`
+  （开发/解包形态回落 `/proc/<pid>/cwd/package.json`），与 `app.getVersion()` 比较。
+- 版本不同时用 **zenity / kdialog / yad 系统对话框**询问（不创建窗口/后端）：
+  「另一个 Hoshineko 实例仍在运行。新实例 X，旧实例 Y。」
+  按钮「杀死旧实例」/「取消」。12 种语言；语言取 `settings.locale`，auto 回落系统。
+- 选择杀死：SIGTERM 旧 PID，5s 后仍存活则 SIGKILL，随后新实例继续正常启动；
+  选择取消：新进程直接退出，旧实例保留。
+- 旧实例无需携带任何新代码即可被识别，因此解决了「旧版在跑，启动新版却在旧版上
+  开窗」的首次升级场景。仍有限制：启动**更旧的二进制**时，它自身没有预检代码，
+  无法拦截。
+- 测试：纯文本单测（12 语言/归一化）与 e2e 137（真实主进程 + 模拟旧版本
+  实例，覆盖杀死后接管与取消保留）。
+
 ## v5.2.1015 — 关于页横幅按明暗主题切换
 
 - 版本号升至 `5.2.1015`；AppImage 产物名变为

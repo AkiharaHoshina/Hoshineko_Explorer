@@ -25,6 +25,7 @@ import { registerServiceBackends } from './backends';
 import { PORTAL_INTERNAL_BUS_NAME } from './portalNames';
 import { ensureLauncherEntry, removeLauncherEntry, getLauncherEntryExists, type LauncherEntryEnv, type LauncherEntryKind } from './launcherEntry';
 import { initJobHandlers } from './jobs';
+import { runInstancePreflight } from './instancePreflight';
 
 /**
  * libuv 线程池扩容（默认 4，须在首个 fs 操作前设置）：对象枚举每轮
@@ -426,6 +427,12 @@ if (SERVICE_ONLY_MODE) {
 // 等命令必须在独立进程里跑完（持锁会把 argv 转发给 GUI，命令永不执行）。
 // GUI 模式保持锁：多次启动共享同一后端多开窗口。
 if (!SERVICE_ONLY_MODE && !CLI_ACTION) {
+  // 先自查旧实例版本：旧版本可能不认识 additionalData，由新实例主动
+  // 读 /proc + 旧 app.asar 比较版本。不同则用系统对话框询问是否结束旧实例，
+  // 此时还没有创建窗口/后端。选择取消或终止失败则直接退出。
+  if (runInstancePreflight() === 'exit') {
+    process.exit(0);
+  }
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock) {
     app.quit();
