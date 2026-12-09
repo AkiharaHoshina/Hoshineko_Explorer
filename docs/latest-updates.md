@@ -1,5 +1,12 @@
 # 更新日志
 
+## v5.2.1023 — 关于页横幅更新
+
+- 版本号升至 `5.2.1023`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1023.AppImage` / `HoshinekoFM-5.2.1023-size.AppImage`。
+- 更新暗色/亮色关于页横幅 `assets/banner_dark.png`、`assets/banner_light.png`
+  （尺寸保持 1063×250）。
+
 ## v5.2.1022 — 插件权限 broker（v2 前置）
 
 - 版本号升至 `5.2.1022`；AppImage 产物名变为
