@@ -1,5 +1,20 @@
 # 更新日志
 
+## v5.2.1022 — 插件权限 broker（v2 前置）
+
+- 版本号升至 `5.2.1022`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1022.AppImage` / `HoshinekoFM-5.2.1022-size.AppImage`。
+- 新增 `electron/plugins/permissions.ts`：集中能力检查、审计事件、
+  `PermissionDeniedError`（JSON-RPC `-32001`）。
+- 策略：
+  - manifest **显式声明** `permissions` 时按能力检查；`fs.watch` 接受
+    `fs.read`（旧名 `fs.watch` 也可）；`host/notification.show` 需要 `notifications`。
+  - 完全省略 `permissions` 的旧 manifest 仍兼容放行，并记录审计事件。
+  - manifest 显式写 `permissions: []` 视为“声明无权限”，不是省略。
+- 主进程默认记录拒绝日志；新增单测覆盖显式/省略/空数组、别名和错误码。
+- **v2 仍未完成**：UI 隔离（WebContentsView/sandbox iframe）原型、签名/市场索引；
+  本次只落地权限 broker 这一层。
+
 ## v5.2.1021 — 同 id 插件原子更新
 
 - 版本号升至 `5.2.1021`；AppImage 产物名变为

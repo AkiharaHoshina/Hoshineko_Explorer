@@ -66,6 +66,8 @@ export interface PluginManifest {
     settings: PluginSettingContribution[];
   };
   permissions: string[];
+  /** manifest 是否显式提供 permissions 字段（legacy 兼容策略用） */
+  permissionsDeclared?: boolean;
 }
 
 /** 校验结果 */
@@ -198,6 +200,7 @@ export function parsePluginManifest(raw: unknown): ManifestResult {
       ...(backend ? { backend } : {}),
       contributes: { views, commands, sidebar, settings },
       permissions,
+      permissionsDeclared: m.permissions !== undefined,
     },
   };
 }

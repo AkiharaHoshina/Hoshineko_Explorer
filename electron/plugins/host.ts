@@ -19,6 +19,7 @@ import * as path from 'node:path';
 import { RpcPeer } from './rpc';
 import { parsePluginManifest, type PluginManifest } from './manifest';
 import { checkCompatibility, type CompatibilityResult } from './compat';
+import { PermissionBroker, type PermissionAuditEvent } from './permissions';
 import { ArchiveError, type InstallErrorCode } from './archive';
 import {
   copyPluginTree,
@@ -75,6 +76,8 @@ export interface PluginHostOptions {
   onMessage?: (pluginId: string, payload: unknown) => void;
   /** 开发插件注册表（GUI only；不传则禁用 dev 插件） */
   devRegistryFile?: string;
+  /** 权限审计回调（拒绝/兼容放行） */
+  onPermissionAudit?: (event: PermissionAuditEvent) => void;
 }
 
 /** 单个插件的运行实例 */
@@ -929,10 +932,7 @@ export class PluginHost {
     case 'host/fs.watch': {
       const rawPath = typeof p.path === 'string' ? p.path : '';
       if (!rawPath || !path.isAbsolute(rawPath)) throw new Error('watch 路径必须是绝对路径');
-      const permissions = runtime.info.manifest.permissions;
-      if (!permissions.includes('fs.read') && !permissions.includes('fs.watch')) {
-        throw new Error('缺少 fs.read 权限');
-      }
+      this.permissionBroker(runtime).require('fs.read', method, ['fs.watch']);
       let real: string;
       try {
         real = fs.realpathSync(rawPath);
@@ -966,6 +966,7 @@ export class PluginHost {
       return null;
     }
     case 'host/notification.show': {
+      this.permissionBroker(runtime).require('notifications', method);
       const message = typeof p.message === 'string' ? p.message : String(p.title ?? '');
       if (message) this.opts.notify(message);
       return true;
@@ -973,6 +974,17 @@ export class PluginHost {
     default:
       throw new Error(`宿主方法不存在：${method}`);
     }
+  }
+
+  /** 为当前 runtime 构造权限 broker（manifest 更新后重新读取）。 */
+  private permissionBroker(runtime: PluginRuntime): PermissionBroker {
+    const manifest = runtime.info.manifest;
+    return new PermissionBroker(
+      manifest.id,
+      manifest.permissions,
+      manifest.permissionsDeclared === true,
+      this.opts.onPermissionAudit,
+    );
   }
 
   private handlePluginLog(runtime: PluginRuntime, prefix: string, text: string): void {
