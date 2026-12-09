@@ -596,7 +596,7 @@ test('安装失败带稳定错误码：not-found / unsafe-path / limit / unsuppo
   assert.equal((await host.installFromArchive(incompatibleZip)).code, 'incompatible');
 });
 
-test('安装失败带稳定错误码：exists / aborted / timeout', async () => {
+test('同 id 安装执行原子更新，失败码 aborted / timeout 保留', async () => {
   const { host, root } = makeHost();
   const zip = writeZip('code-ok.zip', pluginFiles());
 
@@ -604,8 +604,13 @@ test('安装失败带稳定错误码：exists / aborted / timeout', async () => 
   assert.equal(first.manifest?.id, 'dev.test.hello');
   assert.equal(fs.existsSync(path.join(root, 'plugins', 'dev.test.hello', 'manifest.json')), true);
 
-  const second = await host.installFromArchive(zip);
-  assert.equal(second.code, 'exists');
+  const v2Zip = writeZip('code-v2.zip', pluginFiles(manifest({ version: '2.0.0' })));
+  const second = await host.installFromArchive(v2Zip);
+  assert.equal(second.manifest?.id, 'dev.test.hello');
+  assert.equal(second.manifest?.version, '2.0.0');
+  const installed = JSON.parse(fs.readFileSync(path.join(root, 'plugins', 'dev.test.hello', 'manifest.json'), 'utf-8'));
+  assert.equal(installed.version, '2.0.0');
+  assert.equal(fs.readdirSync(path.join(root, 'plugins')).some((name) => name.startsWith('.old-')), false);
 
   const aborted = new AbortController();
   aborted.abort();

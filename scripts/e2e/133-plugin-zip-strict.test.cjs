@@ -222,9 +222,16 @@ function assertNoStaging() {
     )).value;
     h.assert.ok(echo && echo.ok && echo.result && echo.result.echo && echo.result.echo.value === 7, `native 后端 RPC 应可用（实际 ${JSON.stringify(echo)}）`);
 
-    // ── 7) 同 id 重复安装：拒绝 ──
+    // ── 7) 同 id 重复安装：原子更新并重启已启用后端 ──
     const again = (await h.js(win, `window.electron.pluginsInstallZip(${JSON.stringify(nativeZip)})`)).value;
-    h.assert.ok(again && again.ok === false && /已安装/.test(again.error ?? ''), `同 id 重复安装应被拒绝（实际 ${JSON.stringify(again)}）`);
+    h.assert.ok(again && again.manifest?.id === 'dev.e2e.zip.native' && again.revision === 1, `同 id 重复安装应成功更新（实际 ${JSON.stringify(again)}）`);
+    await h.waitFor(
+      win,
+      `window.electron.pluginsList().then((l) => l.some((p) => p.manifest.id === 'dev.e2e.zip.native' && p.status === 'running'))`,
+      { timeout: 15000 },
+    );
+    const echoAgain = (await h.js(win, `window.electron.pluginsCall('dev.e2e.zip.native', 'echo', { value: 8 })`)).value;
+    h.assert.ok(echoAgain && echoAgain.ok && echoAgain.result?.echo?.value === 8, `更新后后端应可用（实际 ${JSON.stringify(echoAgain)}）`);
     assertNoStaging();
 
     // ── 8) 取消通道：未知 requestId 返回明确错误 ──

@@ -41,6 +41,8 @@ export interface PluginInfo {
   dev?: boolean;
   /** 开发 generation（UI URL 缓存失效/后端重启用） */
   devGeneration?: number;
+  /** 安装/更新序号（每次同 id 更新 +1；UI 缓存失效） */
+  revision?: number;
 }
 
 /** 安装失败（`code` 供渲染层 i18n；`error` 保留具体细节） */
@@ -97,6 +99,8 @@ interface PluginRuntime {
   watchers: Map<string, fs.FSWatcher>;
   /** 开发插件 generation（undefined = 安装目录插件） */
   devGeneration?: number;
+  /** 安装/更新序号（每次同 id 更新 +1；UI 缓存失效） */
+  revision: number;
 }
 
 /** 安装 staging 目录前缀：`.` 开头，`list()` 会跳过，不会被当成插件 */
@@ -246,9 +250,11 @@ export class PluginHost {
           ...(compat.ok ? {} : { error: compat.message }),
           dev: devGeneration !== undefined,
           ...(devGeneration !== undefined ? { devGeneration } : {}),
+          revision: 0,
         },
         dir,
         devGeneration,
+        revision: 0,
         peer: null,
         socket: null,
         child: null,
@@ -354,16 +360,13 @@ export class PluginHost {
     try {
       this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
       // 预检只用于快速失败；复制完成后会以 staging 内的 manifest 为准重新校验
-      const targetPath = (id: string): string => path.join(this.opts.pluginsDir, safeDirName(id));
-      const prechecked = await loadStagedManifest(abs, (m) => this.checkManifest(m));
-      if (fs.existsSync(targetPath(prechecked.manifest.id))) return { error: '同 id 插件已安装', code: 'exists' };
+      await loadStagedManifest(abs, (m) => this.checkManifest(m));
 
       stage = this.createStagingDir();
       const files = await copyPluginTree(abs, stage, { signal });
       this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
       // 权威 manifest 来自真正落盘的 staging，避免「源目录在安装期间被改写」
       const { manifest, warnings } = await loadStagedManifest(stage, (m) => this.checkManifest(m));
-      if (fs.existsSync(targetPath(manifest.id))) return { error: '同 id 插件已安装', code: 'exists' };
       warnings.push(...(await finalizeStagedTree(stage, manifest, files, { signal })));
       this.assertNotCancelled(signal, DIRECTORY_INSTALL_TIMEOUT_MS);
       const result = this.commitStage(stage, manifest, warnings);
@@ -405,8 +408,6 @@ export class PluginHost {
         signal,
         checkCompatibility: (m) => this.checkManifest(m),
       });
-      const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
-      if (fs.existsSync(target)) return { error: '同 id 插件已安装', code: 'exists' };
       this.assertNotCancelled(signal);
       const result = this.commitStage(stage, manifest, warnings);
       if (result.committed) stage = null;
@@ -438,11 +439,33 @@ export class PluginHost {
     warnings: string[],
   ): { committed: boolean; info?: PluginInfo; error?: string; code?: InstallErrorCode } {
     const target = path.join(this.opts.pluginsDir, safeDirName(manifest.id));
-    if (fs.existsSync(target)) return { committed: false, error: '同 id 插件已安装', code: 'exists' };
+    const runtime = this.runtimes.get(manifest.id);
+    const hadExisting = fs.existsSync(target);
+    const backup = hadExisting
+      ? path.join(this.opts.pluginsDir, `.old-${safeDirName(manifest.id)}-${randomUUID()}`)
+      : null;
+    // 先移走旧目录，再提升 staging；失败时恢复旧目录，保证不会留下“半更新”
+    if (backup) {
+      try {
+        fs.renameSync(target, backup);
+      } catch (error) {
+        return { committed: false, error: `更新失败：无法移走旧版本（${(error as Error).message}）`, code: 'io' };
+      }
+    }
     try {
       fs.renameSync(stage, target);
     } catch (error) {
+      if (backup) {
+        try { fs.renameSync(backup, target); } catch { /* 恢复失败时保留备份供人工处理 */ }
+      }
       return { committed: false, error: `安装失败：${(error as Error).message}`, code: 'io' };
+    }
+    if (backup) {
+      try { fs.rmSync(backup, { recursive: true, force: true }); } catch { /* 旧版本清理失败不影响新版本 */ }
+    }
+    if (runtime) {
+      runtime.revision += 1;
+      runtime.info.revision = runtime.revision;
     }
 
     // rename 成功即已提交：后续刷新/通知失败都不能再退回「未安装」
@@ -463,6 +486,9 @@ export class PluginHost {
         code: 'refresh',
       };
     }
+    if (runtime) info.revision = runtime.revision;
+    // 已启用的插件更新后重启后端并广播；UI 用 revision 绕过 import 缓存。
+    if (runtime?.info.enabled) this.restartRuntime(runtime);
     if (warnings.length > 0) {
       try {
         this.opts.notify(warnings.join('；'));

@@ -59,6 +59,8 @@ export interface PluginInfo {
   dev?: boolean;
   /** 开发 generation：UI URL 缓存失效与后端重启 */
   devGeneration?: number;
+  /** 安装/更新序号：同版本重装也会使 UI 缓存失效 */
+  revision?: number;
 }
 
 /** 插件后端调用结果（IPC 包装，避免把异常序列化成字符串） */

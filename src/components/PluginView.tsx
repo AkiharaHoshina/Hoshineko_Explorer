@@ -184,10 +184,13 @@ export const PluginView: React.FC<PluginViewProps> = ({ path, isActive, plugins 
       notify: (message) => showToast(message, 'info'),
     };
 
-    // dev generation 写进 query：模块 URL 变化才会绕过 dynamic import 缓存；
-    // 页面地址栏/标签页仍保持稳定的 plugin://<id>/<view>。
-    const devQuery = info.devGeneration === undefined ? '' : `?dev=${info.devGeneration}`;
-    const url = `hoshineko-plugin://${encodeURIComponent(parsed.pluginId)}/${view.entry.split('/').map(encodeURIComponent).join('/')}${devQuery}`;
+    // version/revision/dev generation 写进 query：模块 URL 变化才会绕过
+    // dynamic import 缓存；页面地址栏/标签页仍保持稳定的 plugin://<id>/<view>。
+    const cacheParams = new URLSearchParams();
+    cacheParams.set('v', info.manifest.version);
+    if (info.revision !== undefined) cacheParams.set('rev', String(info.revision));
+    if (info.devGeneration !== undefined) cacheParams.set('dev', String(info.devGeneration));
+    const url = `hoshineko-plugin://${encodeURIComponent(parsed.pluginId)}/${view.entry.split('/').map(encodeURIComponent).join('/')}?${cacheParams.toString()}`;
     let root: Root | null = null;
     void (async () => {
       try {

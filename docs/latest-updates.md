@@ -1,5 +1,19 @@
 # 更新日志
 
+## v5.2.1021 — 同 id 插件原子更新
+
+- 版本号升至 `5.2.1021`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1021.AppImage` / `HoshinekoFM-5.2.1021-size.AppImage`。
+- **同 id 安装改为原子更新**：staging 全部校验通过后，旧目录先 rename 为
+  `.old-<id>-<uuid>`，再提升新目录；提升失败恢复旧目录，成功后清理备份。
+  不会出现半更新，也不会碰 `plugins-data/<id>` 与插件配置。
+- 已启用插件更新成功后自动重启后端；`PluginInfo.revision` 每次更新 +1，
+  插件 UI URL 带 `v` / `rev` 参数，绕过 dynamic import 缓存并重新挂载。
+- 更新失败（限额/哈希/manifest/路径等）仍保留旧版本；`exists` 不再作为
+  同 id 安装的失败码（保留类型兼容旧数据）。
+- 测试：归档单测改为验证 v2 更新与无 `.old-*` 残留；e2e 133 改为更新成功
+  并重启 native 后端；新增 e2e 140（UI v1→v2 缓存失效 + 目录替换）。
+
 ## v5.2.1020 — 插件 dev 注册表 / 生成式热重载
 
 - 版本号升至 `5.2.1020`；AppImage 产物名变为
