@@ -8,6 +8,7 @@
  */
 import * as path from 'node:path';
 import { KNOWN_ICONS } from './iconAllowlist';
+import { KNOWN_PERMISSIONS, KNOWN_PERMISSION_PREFIXES } from './permissions';
 
 /** 插件设置项（`contributes.settings`） */
 export interface PluginSettingContribution {
@@ -386,10 +387,6 @@ export function validateManifestStrict(raw: unknown): string[] {
   return errors;
 }
 
-/** 当前已纳入审计/实现的权限名；`config.read:` / `config.write:` 为命名空间写法 */
-const KNOWN_PERMISSION_PREFIXES = ['config.read:', 'config.write:'];
-/** 精确匹配的已知权限 */
-const KNOWN_PERMISSIONS = new Set(['fs.read', 'fs.watch', 'notifications', 'clipboard.read', 'clipboard.write', 'network']);
 
 /**
  * 收集不在已知权限表里的声明（安装提示用；权限目前仍属审计约定）。

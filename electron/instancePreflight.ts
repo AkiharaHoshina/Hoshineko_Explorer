@@ -19,6 +19,7 @@ import {
   instanceMismatchStrings,
   resolveSystemLocale,
 } from './instancePreflightText';
+import { isProcessAlive } from './procAlive';
 
 /** 预检结果：继续正常启动，或退出（用户取消/无法杀死旧实例）。 */
 export type InstancePreflightResult = 'continue' | 'exit';
@@ -35,21 +36,6 @@ const SIGKILL_WAIT_MS = 2000;
  */
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-/**
- * 进程是否仍存在（含僵尸；后续 exe 读取会再校验）。
- *
- * @param pid - 进程号。
- * @returns 是否存在。
- */
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -240,7 +226,7 @@ function terminateOldInstance(pid: number): boolean {
     return false;
   }
   for (let waited = 0; waited < SIGTERM_WAIT_MS; waited += 100) {
-    if (!isAlive(pid)) return true;
+    if (!isProcessAlive(pid)) return true;
     sleepSync(100);
   }
   try {
@@ -251,10 +237,10 @@ function terminateOldInstance(pid: number): boolean {
     return false;
   }
   for (let waited = 0; waited < SIGKILL_WAIT_MS; waited += 100) {
-    if (!isAlive(pid)) return true;
+    if (!isProcessAlive(pid)) return true;
     sleepSync(100);
   }
-  return !isAlive(pid);
+  return !isProcessAlive(pid);
 }
 
 /**
@@ -265,7 +251,7 @@ function terminateOldInstance(pid: number): boolean {
 export function runInstancePreflight(): InstancePreflightResult {
   try {
     const oldPid = readLockPid();
-    if (!oldPid || oldPid === process.pid || !isAlive(oldPid)) return 'continue';
+    if (!oldPid || oldPid === process.pid || !isProcessAlive(oldPid)) return 'continue';
     const oldVersion = readOldVersion(oldPid);
     if (!oldVersion) return 'continue';
     const newVersion = app.getVersion();

@@ -95,6 +95,15 @@ const h = require('./harness.cjs');
     h.assert.ok(cmd && cmd.ok && cmd.result && cmd.result.ok === true, `命令应执行成功（实际 ${JSON.stringify(cmd)}）`);
     h.assert.strictEqual(cmd.result.command, 'hello');
 
+    // ── 6a) 插件侧 JSON-RPC 错误码必须原样透传到渲染层 ──
+    // 后端对未实现的方法回 -32601（见 fixtures/…/backend.mjs）。IPC 层曾把
+    // 所有失败折叠成安装错误分类（invalid-argument），渲染层无法区分
+    // 「权限拒绝 -32001」/「方法不存在 -32601」/「插件内部错误 -32603」。
+    const unknown = (await h.js(win, `window.electron.pluginsCall('dev.e2e.fake', 'dev/no-such-method')`)).value;
+    h.assert.strictEqual(unknown?.ok, false, `未实现的方法应调用失败（实际 ${JSON.stringify(unknown)}）`);
+    h.assert.strictEqual(unknown?.rpcCode, -32601,
+      `应透传插件返回的 JSON-RPC 错误码（实际 ${JSON.stringify(unknown)}）`);
+
     // ── 6b) 崩溃退避：后端退出后自动重启回 running ──
     const crash = (await h.js(win, `window.electron.pluginsCall('dev.e2e.fake', 'crash')`)).value;
     h.assert.ok(crash && crash.ok, 'crash 调用应已送达');

@@ -66,7 +66,21 @@ export interface PluginInfo {
 /** 插件后端调用结果（IPC 包装，避免把异常序列化成字符串） */
 export type PluginCallResult =
   | { ok: true; result: unknown }
-  | { ok: false; error: string };
+  | {
+    ok: false;
+    error: string;
+    /**
+     * 插件返回的 JSON-RPC 错误码（原样透传）。
+     *
+     * 典型值：`-32001` 权限拒绝（`PermissionDeniedError`）、`-32603` 内部错误、
+     * `-32601` 方法不存在、`-32602` 参数非法。调用方据此区分「权限不够」
+     * 与「插件自己炸了」——此前 IPC 层一律折叠成 `invalid-argument`，渲染层
+     * 无从判断。
+     */
+    rpcCode?: number;
+    /** 插件返回的结构化错误细节（仅 JSON 值） */
+    data?: unknown;
+  };
 
 export type PluginConfigResult =
   | { ok: true; value?: unknown }

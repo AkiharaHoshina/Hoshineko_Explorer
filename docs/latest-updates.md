@@ -1,5 +1,26 @@
 # 更新日志
 
+## v5.2.1024 — 评审修复：僵尸进程判死 / 权限表收口 / 插件错误码透传
+
+- 版本号升至 `5.2.1024`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1024.AppImage` / `HoshinekoFM-5.2.1024-size.AppImage`。
+- **僵尸进程判死**：新增 `electron/procAlive.ts`（`/proc/<pid>/status` 的 `State: Z`
+  按已死亡处理），`instancePreflight.ts` 与 `portalProcesses.ts` 共用。此前启动前
+  版本预检只看 `kill(pid, 0)`，旧实例已成僵尸时会白等 SIGTERM 5s + SIGKILL 2s，
+  然后判定「无法终止旧实例」直接退出——用户侧表现是「新版本起不来」。
+  新增单测 `scripts/tests/proc-alive.test.mjs`（伪造 procRoot 覆盖三态）。
+- **权限表收口**：`KNOWN_PERMISSIONS` / `KNOWN_PERMISSION_PREFIXES` 只在
+  `electron/plugins/permissions.ts` 定义，`manifest.ts` 的安装期未知权限告警改为 import。
+  修复两份表漂移导致的「声明 `network`/`clipboard.read` 不告警但没人检查」与
+  「声明 `dialog`/`theme` 反被当未知权限告警」；新增守护测试（两个集合必须一致）。
+- **插件错误码透传**：`plugins:call` 不再把所有失败折叠成安装错误分类，插件后端返回的
+  JSON-RPC `code`/`data` 原样带给渲染层（`PluginCallResult.rpcCode`/`data`），
+  权限拒绝（-32001）、方法不存在（-32601）、内部错误（-32603）可区分。e2e 129 增加断言。
+- **e2e 134 去盲等**：`Home` 之后的断言改为条件等待；窗口缩放段先等布局宽度真的变化
+  （证明 ResizeObserver 已触发），再在覆盖「揭示重试窗口（≤4 帧）」的观察期内连续采样，
+  不再依赖固定 sleep。
+
+
 ## v5.2.1023 — 关于页横幅更新
 
 - 版本号升至 `5.2.1023`；AppImage 产物名变为
