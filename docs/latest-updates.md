@@ -1,5 +1,20 @@
 # 更新日志
 
+## v5.2.1013 — 插件停机兜底 / CLI 输出目录安全修复
+
+- 版本号升至 `5.2.1013`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1013.AppImage` / `HoshinekoFM-5.2.1013-size.AppImage`。
+- **Python SDK 信号停机死锁**：`SIGTERM`/`SIGINT` 处理器此前在主线程直接调用
+  `_shutdown()` → `Event.set()`，而主线程可能正阻塞在 `_done.wait()`；Python 在
+  该等待点处理信号时持有 Event 条件锁，重入 `set()` 会永久死锁。现信号处理器
+  只向自管道写 1 字节，由独立线程执行唯一一次停机；新增 10 次连续 SIGTERM 回归测试。
+- **宿主停用兜底**：`stopPlugin` 发送 SIGTERM 后新增 3s 宽限，仍存活则 SIGKILL 并
+  记录错误，避免卡死进程导致插件无法重新启用。新增 e2e 135（忽略 shutdown/SIGTERM
+  的后端 → 强制终止 → 重新启用成功）。
+- **CLI `build --out` 安全**：`canOverwrite` 不再把 `readdirSync` 的 `ENOTDIR` 当成
+  “可覆盖”；`--out` 指向已存在的普通文件时直接拒绝，原文件不再被重命名/删除后
+  替换成构建目录。CLI 测试补充“普通文件不被覆盖”断言。
+
 ## v5.2.1012 — issue #31 修复的评审加固（揭示重试有界化 / 不再误清目标）
 
 - 版本号升至 `5.2.1012`；AppImage 产物名变为

@@ -60,6 +60,17 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(Path(self.marker).read_text(encoding="utf-8"), "shutdown")
 
+    def test_sigterm_repeated_no_signal_wait_deadlock(self) -> None:
+        # 回归：信号处理器曾在主线程 Event.wait 上重入 set() 导致偶发死锁。
+        for _ in range(10):
+            host = FakeHost(BACKEND, config={"greeting": "hi"})
+            try:
+                host.start()
+                os.kill(host.proc.pid, signal.SIGTERM)
+                self.assertEqual(host.wait_exit(), 0)
+            finally:
+                host.close()
+
     def test_notifications_are_processed_in_order(self) -> None:
         self.host.notify("event/configChanged", {"key": "greeting", "value": "a"})
         self.host.notify("event/configChanged", {"key": "greeting", "value": "b"})

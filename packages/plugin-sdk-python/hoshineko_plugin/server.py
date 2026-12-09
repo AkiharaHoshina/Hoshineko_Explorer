@@ -160,6 +160,10 @@ class Server:
         self._unauthorized = False
         self._initialized = False
         self._signals_installed = False
+        #: 信号自管道：信号处理器只写 1 字节，等待线程负责停机。
+        #: 不能在信号处理器里直接 `Event.set()`——主线程若正阻塞在
+        #: `_done.wait()`，Python 会持有该 Event 的条件锁，重入 set 自死锁。
+        self._signal_pipe: tuple[int, int] | None = None
 
     def start(self) -> int:
         """连接宿主并阻塞到停机。
@@ -182,7 +186,16 @@ class Server:
         )
         self.context._peer = self._peer
         self._peer.start()
-        self._done.wait()
+        if self._signal_pipe is not None:
+            threading.Thread(
+                target=self._watch_signal_pipe,
+                name="hoshineko-signal",
+                daemon=True,
+            ).start()
+        try:
+            self._done.wait()
+        finally:
+            self._close_signal_pipe()
         return 0
 
     def stop(self) -> None:
@@ -208,15 +221,66 @@ class Server:
         if self._signals_installed:
             return
         self._signals_installed = True
+        read_fd = write_fd = -1
+        try:
+            read_fd, write_fd = os.pipe()
+            os.set_blocking(write_fd, False)
+        except OSError:
+            # 拿不到管道时退回宿主断连 / 显式 stop() 的兜底路径
+            for fd in (read_fd, write_fd):
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            return
+        self._signal_pipe = (read_fd, write_fd)
 
         def handler(_signum: int, _frame: Any) -> None:
-            self.stop()
+            # 信号处理器只做 async-signal-safe 的 write；停机逻辑交给
+            # `_watch_signal_pipe` 线程，避免在主线程的 Event.wait 上重入。
+            try:
+                os.write(write_fd, b"\0")
+            except OSError:
+                pass
 
+        installed = False
         for sig in (signal.SIGTERM, signal.SIGINT):
             try:
                 signal.signal(sig, handler)
+                installed = True
             except (ValueError, OSError):
                 # 非主线程 / 受限环境：由宿主断连或显式 stop() 兜底
+                pass
+        if not installed:
+            self._close_signal_pipe()
+
+    def _watch_signal_pipe(self) -> None:
+        """等待信号管道可读，然后执行唯一一次停机。"""
+        pipe = self._signal_pipe
+        if pipe is None:
+            return
+        read_fd = pipe[0]
+        while True:
+            try:
+                chunk = os.read(read_fd, 1)
+            except OSError:
+                return
+            if not chunk:
+                return
+            self._shutdown("signal")
+            return
+
+    def _close_signal_pipe(self) -> None:
+        """关闭信号管道（幂等）。"""
+        pipe = self._signal_pipe
+        self._signal_pipe = None
+        if pipe is None:
+            return
+        for fd in pipe:
+            try:
+                os.close(fd)
+            except OSError:
                 pass
 
     def _handle_request(self, method: str, params: Any) -> Any:

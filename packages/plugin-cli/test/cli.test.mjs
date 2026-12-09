@@ -75,6 +75,12 @@ test('危险的输出目录被拒绝，非 CLI 产物不覆盖', async () => {
   fs.writeFileSync(path.join(foreign, 'keep.txt'), 'do not delete');
   await assert.rejects(() => buildPlugin({ root: project.root, out: 'foreign' }), /拒绝覆盖/);
   assert.equal(fs.readFileSync(path.join(foreign, 'keep.txt'), 'utf-8'), 'do not delete');
+  // --out 指向普通文件：必须拒绝且原文件内容不变（不能 rename 后替换成目录）
+  const regular = path.join(project.root, 'README.md');
+  fs.writeFileSync(regular, 'keep me');
+  await assert.rejects(() => buildPlugin({ root: project.root, out: 'README.md' }), /拒绝覆盖/);
+  assert.ok(fs.lstatSync(regular).isFile());
+  assert.equal(fs.readFileSync(regular, 'utf-8'), 'keep me');
   // 自己产出的 dist 允许重复构建
   await buildPlugin({ root: project.root });
   await buildPlugin({ root: project.root });

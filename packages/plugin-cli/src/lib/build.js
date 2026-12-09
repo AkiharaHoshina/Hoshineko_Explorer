@@ -80,11 +80,20 @@ function assertSafeOutDir(root, outDir) {
  * @returns {boolean} 是否可覆盖。
  */
 function canOverwrite(outDir) {
+  let stat;
+  try {
+    stat = fs.lstatSync(outDir);
+  } catch (error) {
+    // 只有「不存在」可以创建；ENOTDIR 等异常不能当成可覆盖，
+    // 否则 --out 指向普通文件时会被 rename/删除后替换成目录。
+    return error?.code === 'ENOENT';
+  }
+  if (!stat.isDirectory()) return false;
   let entries;
   try {
     entries = fs.readdirSync(outDir);
   } catch {
-    return true;
+    return false;
   }
   if (entries.length === 0) return true;
   try {

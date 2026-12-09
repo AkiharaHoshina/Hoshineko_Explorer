@@ -712,7 +712,19 @@ export class PluginHost {
     try {
       runtime.peer?.notify('plugin/shutdown');
     } catch { /* ignore */ }
-    runtime.child?.kill('SIGTERM');
+    const child = runtime.child;
+    if (child) {
+      child.kill('SIGTERM');
+      // 后端可能卡死/忽略 SIGTERM（例如 Python 信号处理重入死锁）：
+      // 宽限 3s 后强制 SIGKILL，避免遗留子进程导致无法重新启用。
+      const killTimer = setTimeout(() => {
+        if (runtime.child !== child) return;
+        runtime.info.error = '后端未响应 SIGTERM，已强制终止';
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      }, 3000);
+      killTimer.unref?.();
+      child.once('exit', () => clearTimeout(killTimer));
+    }
     this.stopTeardown(runtime);
     runtime.info.status = runtime.info.manifest.backend ? 'stopped' : 'ui-only';
     this.opts.onChange();
