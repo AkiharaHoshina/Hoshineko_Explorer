@@ -181,6 +181,23 @@ const FileListComponent: React.FC<FileListProps> = ({
   /** 渲染期布局快照（columns/items 与渲染同源）：方向键导航滚动效果用，
    *  避免效果内重算 columns 与渲染出现偏差 */
   const renderLayoutRef = useRef<{ columns: number; items: ListItem[] } | null>(null);
+  /**
+   * 「揭示并选中」的目标路径（启动定位 ShowItems / 定位到所在文件夹）。
+   *
+   * 揭示的滚动发生在选中**之前**的布局上：选中条目会让预览面板出现，
+   * 文件区宽度当场变窄 → 网格列数变化 → 目标被挪到另一行，视图停在
+   * 旧位置（issue #31 第 2 条）。这里记住目标，容器尺寸变化（ResizeObserver）
+   * 后按最新布局再滚一次。
+   *
+   * `align: 'smart'` 的语义（react-window v2）：目标行完全可见时等价
+   * `auto`（不滚动），否则居中——即**保证目标完整进视口**，不存在
+   * 「部分可见就跳过」的情况。
+   *
+   * 清除时机：换目录、或用户自己操作（指针/滚轮/按键——此后不再跟随）。
+   * 目标暂未出现在布局里（还没渲染到/被筛掉）不清除：后者无害（重试时
+   * 找不到就跳过），前者正是需要后续帧继续纠正的情形。
+   */
+  const revealTargetRef = useRef<string | null>(null);
 
   const {
     isSelectingRef,
@@ -227,6 +244,9 @@ const FileListComponent: React.FC<FileListProps> = ({
   useEffect(() => {
     if (prevCurrentPathRef.current === currentPath) return;
     prevCurrentPathRef.current = currentPath;
+    // 换目录即放弃上一目录的揭示目标：否则之后容器尺寸变化（缩放窗口）
+    // 可能把同名条目当成旧目标去滚动
+    revealTargetRef.current = null;
     const listElNow = listImperativeRef.current;
     // 空目录无行可滚（scrollToRow 对 rowCount=0 抛 RangeError）
     if (!listElNow || files.length === 0) return;
@@ -267,55 +287,75 @@ const FileListComponent: React.FC<FileListProps> = ({
     const listElNow = listImperativeRef.current;
     if (!listElNow || !listElNow.element) return; // 列表未挂载/容器未就绪：不消费目标，等挂载后重试
 
+    const targetFile = files[idx];
+
     prevScrollTargetRef.current = scrollKey;
 
-    // Compute flattened index using the same logic as the render
-    const containerWidth = listElNow.element?.parentElement?.clientWidth ?? 600;
-    const columns =
-      viewMode === "grid"
-        ? Math.max(1, Math.floor((containerWidth + 8) / (iconSize + 40)))
-        : 0;
-    const items = flattenItems(files, effectiveGrouping, viewMode, columns, groupInfo);
-    let flattenedIdx = -1;
-    let foundFileIdx = 0;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (item.kind === "file" || item.kind === "grid-row") {
-        const fileList = item.kind === "file" ? [item.file] : item.files;
-        for (let fi = 0; fi < fileList.length; fi++) {
-          if (foundFileIdx === idx) {
-            flattenedIdx = i;
-            break;
-          }
-          foundFileIdx++;
-        }
-        if (flattenedIdx !== -1) break;
-      }
+    /**
+     * 目标行号（扁平条目的行索引）。
+     *
+     * **必须与渲染同源**：用渲染期布局快照换算，而不是按 DOM 宽度重算
+     * 列数——`scrollToRow` 的行号是与 `rowCount`（= 渲染时的 items 长度）
+     * 绑定的。揭示流程里选中条目会让预览面板出现，容器宽度当场变窄，
+     * 但 AutoSizer 的测量经 ResizeObserver 晚一帧才生效：此刻 DOM 已经是
+     * 窄宽度（重算列数变少 → 行数变多 → 行号更大），List 却还是宽宽度
+     * 渲染的行数——行号越界，react-window 直接抛
+     * `RangeError: Invalid index specified: N`，整个窗口被错误边界接管
+     * （issue #31「在文件管理器中显示」偶发报错）。快照法保证行号一定
+     * 落在当前 List 的 rowCount 内。
+     */
+    const layout = renderLayoutRef.current;
+    let flattenedIdx = layout ? findItemIndexOfPath(layout.items, targetFile.path) : -1;
+    if (flattenedIdx === -1 && layout) {
+      // 快照在、但还没含目标（渲染与 files 提交的间隙）：只做**有界**兜底。
+      // 兜底按快照长度钳制——绝不给 List 一个超出它 rowCount 的行号
+      // （issue #31 的崩溃正是越界行号）。
+      const items = flattenItems(
+        files,
+        effectiveGrouping,
+        viewMode,
+        layout.columns,
+        groupInfo,
+      );
+      const i = findItemIndexOfPath(items, targetFile.path);
+      if (i >= 0) flattenedIdx = Math.min(i, layout.items.length - 1);
     }
+    // 快照缺失（List 未渲染，此时也拿不到 rowCount）不猜行号：跳过滚动，
+    // 交给下面的帧内重试——List 一挂载布局快照就有了。
 
-    if (flattenedIdx !== -1) {
-      // 冷缓存竞态（react-window v2 边界缓存 + 挂载期测量）：
-      // 列表刚挂载时边界缓存只有已渲染行（容器未测量时仅分组头），
-      // scrollToRow 按「最后已测量行」外推总高度——spacer 高度与滚动
-      // 落点都严重偏小（48px 头 × 301 行 ≈ 只有真实总高的 60%），且
-      // 滚到错误位置的 scrollTop 会被过矮的 spacer 钳制，目标行不在
-      // 视口内（启动定位 ShowItems / 定位到所在文件夹停在半途）。
-      // 第一次调用同步把边界缓存扩展到目标行（行高按 rowHeight 精确
-      // 计算）；下一次渲染按扩展后的缓存重建 spacer 高度；下一帧再滚
-      // 一次即按正确总高落位——双击调用间必须隔一次渲染，否则第二次
-      // 仍被旧的 spacer 高度钳制（实测双同步调用无效）。
+    // 迟到布局（预览面板/分隔条改变列数）会把目标挪到另一行：先记下目标，
+    // 由下方 ResizeObserver 效果在容器尺寸变化后按最新布局快照补滚。
+    revealTargetRef.current = targetFile.path;
+
+    if (flattenedIdx >= 0) {
       listElNow.scrollToRow({ index: flattenedIdx, align: "smart" });
-      const scrollEl = listElNow.element;
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (scrollEl?.isConnected) {
-            listElNow.scrollToRow({ index: flattenedIdx, align: "smart" });
-          }
-        });
-      });
     }
 
-    const targetFile = files[idx];
+    // 帧内重试（**有界**，最多 4 帧，不是盲等）：
+    // 1. 冷缓存竞态（react-window v2 边界缓存 + 挂载期测量）——列表刚挂载
+    //    时边界缓存只有已渲染行，scrollToRow 按「最后已测量行」外推总高度，
+    //    spacer 与落点都严重偏小（48px 头 × 301 行 ≈ 只有真实总高的 60%），
+    //    且滚到错误位置的 scrollTop 会被过矮的 spacer 钳制。第一次调用把
+    //    边界缓存扩展到目标行，下一次渲染按新缓存重建 spacer 高度，再滚
+    //    一次才落位（两次同步调用无效，必须隔一次渲染）。
+    // 2. 布局快照可能还没含目标 / 还是旧列数：每帧重新从**最新快照**换算
+    //    行号，越界一律不滚（不抛错），命中就再滚一次（`align: 'smart'`
+    //    在目标已完整可见时是 no-op，多滚几帧没有副作用）。
+    let frames = 0;
+    const tick = () => {
+      frames += 1;
+      const el = listImperativeRef.current;
+      const cur = renderLayoutRef.current;
+      if (el && el.element?.isConnected && cur) {
+        const i = findItemIndexOfPath(cur.items, targetFile.path);
+        if (i >= 0 && i < cur.items.length) {
+          el.scrollToRow({ index: i, align: "smart" });
+        }
+      }
+      if (frames < 4) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+
     if (targetFile && onSelect) {
       onSelect(targetFile, false, false);
       onScrollToComplete?.();
@@ -334,6 +374,66 @@ const FileListComponent: React.FC<FileListProps> = ({
     onScrollToComplete,
     listEl,
   ]);  
+
+  // 揭示目标的迟到重滚：容器尺寸变化（预览面板出现/分隔条拖动/窗口缩放）
+  // 会改变网格列数 → 目标行变化、旧滚动位置失效。等 AutoSizer 用新尺寸
+  // 重渲染后按最新布局快照再滚一次；`align: 'smart'` 在目标已完整可见时
+  // 是 no-op，不会在用户只是缩放窗口时把视图拽走。
+  // 目标只在**换目录**或**用户自己操作**（指针/滚轮/按键，捕获阶段）时清除；
+  // 布局里暂时找不到目标不算「没有目标」，留给后续帧/下次尺寸变化重试。
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let lastW = el.clientWidth;
+    let lastH = el.clientHeight;
+    let raf = 0;
+    const clearTarget = () => {
+      revealTargetRef.current = null;
+    };
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      if (!revealTargetRef.current) return;
+      cancelAnimationFrame(raf);
+      // AutoSizer 的 ResizeObserver 与本观察器在同一轮投递，重渲染在回调
+      // 之后提交——从下一帧开始逐帧重试（最多 4 帧），命中新布局就滚。
+      // 不用固定「隔两帧」：投递/提交顺序不保证，宁可多试几帧；`smart`
+      // 对已完整可见的目标是 no-op，多滚没有副作用。快照尚未含目标时
+      // **不清除**目标（那只是「还没轮到」，不是「目标没了」），留待后续
+      // 尺寸变化或下一帧继续。
+      let frames = 0;
+      const tick = () => {
+        frames += 1;
+        const target = revealTargetRef.current;
+        const el = listImperativeRef.current;
+        const cur = renderLayoutRef.current;
+        if (target && el && cur) {
+          const i = findItemIndexOfPath(cur.items, target);
+          if (i >= 0 && i < cur.items.length) {
+            el.scrollToRow({ index: i, align: "smart" });
+          }
+        }
+        if (frames < 4) raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    });
+    ro.observe(el);
+    // 用户接管：任何主动操作后不再自动跟随（捕获阶段，先于列表自身处理）
+    el.addEventListener("pointerdown", clearTarget, true);
+    el.addEventListener("wheel", clearTarget, { capture: true, passive: true });
+    el.addEventListener("keydown", clearTarget, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      el.removeEventListener("pointerdown", clearTarget, true);
+      el.removeEventListener("wheel", clearTarget, true);
+      el.removeEventListener("keydown", clearTarget, true);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- listImperativeRef 为稳定 ref 对象
+  }, []);
 
   // 方向键导航滚动：scrollToPath 变化时滚动到该条目所在行。
   // 列表未挂载时不消费目标（等 listEl 就绪后效果重试再滚）。
