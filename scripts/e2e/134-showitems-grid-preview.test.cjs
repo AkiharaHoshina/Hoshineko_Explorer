@@ -15,6 +15,10 @@
  * 修复后：行号一律取自**渲染期布局快照**（与 rowCount 同源，必定在界内），
  * 并在容器尺寸变化后按最新快照补一次滚动（`align: 'smart'`）。
  *
+ * 用例价值已实测：只保留「行号同源」、把 ResizeObserver 补滚注释掉时，
+ * 窗口不再崩但目标**完全不在视口内**（条目没渲染，`selected` 也为 0）——
+ * 说明本用例同时锁住了第 2 条缺陷，不是只测崩溃。
+ *
  * 无会话总线时跳过（与 e2e 17 同约定）。
  */
 const h = require('./harness.cjs');
@@ -117,12 +121,18 @@ const FM1_IFACE = 'org.freedesktop.FileManager1';
 
     const viewProbe = `(() => {
       const cont = document.querySelector('.file-list-container');
+      const panel = document.querySelector('.file-preview-panel');
       const el = cont?.querySelector('.file-list-item[data-path="${targetPath}"]');
-      if (!cont || !el) return { inView: false, reason: '条目未渲染' };
+      const squeezed = !!cont && !!panel && cont.getBoundingClientRect().width
+        + panel.getBoundingClientRect().width <= window.innerWidth;
+      if (!cont || !el) return { inView: false, squeezed, reason: '条目未渲染' };
       const cr = cont.getBoundingClientRect();
       const r = el.getBoundingClientRect();
       return {
         inView: r.top >= cr.top - 1 && r.bottom <= cr.bottom + 1,
+        squeezed,
+        contW: Math.round(cr.width),
+        panelW: Math.round(panel ? panel.getBoundingClientRect().width : 0),
         top: Math.round(r.top), bottom: Math.round(r.bottom),
         contTop: Math.round(cr.top), contBottom: Math.round(cr.bottom),
       };
@@ -132,6 +142,12 @@ const FM1_IFACE = 'org.freedesktop.FileManager1';
     const inView = await h.js(win, viewProbe);
     h.assert.strictEqual(inViewOk, true,
       `目标条目应滚动到文件区视口内（实际：${JSON.stringify(inView.value)}）`);
+    // 用例前提自证：预览确实挤压了文件区（否则这条用例退化成「没什么可挤」）
+    // ——面板宽度与文件区宽度之和不超过窗口宽度，且面板确实占了可观宽度。
+    h.assert.strictEqual(inView.value?.squeezed, true,
+      `预览面板应实际挤压文件区（实际：${JSON.stringify(inView.value)}）`);
+    h.assert.ok((inView.value?.panelW ?? 0) > 100,
+      `预览面板应占据可观宽度（实际：${inView.value?.panelW}px）`);
 
     bus.disconnect();
   });
