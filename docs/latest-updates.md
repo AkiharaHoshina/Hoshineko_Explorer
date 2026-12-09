@@ -1,5 +1,20 @@
 # 更新日志
 
+## v5.2.1014 — 插件版本范围通配修复 / 文件揭示用户接管
+
+- 版本号升至 `5.2.1014`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1014.AppImage` / `HoshinekoFM-5.2.1014-size.AppImage`。
+- **版本范围 `*` / `x`**：`wildcardUpperBound([])` 不再返回 `[1,0,0]`，单独的
+  `*`/`x` 改为无上界；否则宿主 5.x 与 API 1.0.0 都会被误判不兼容。
+- **比较符空格**：`>= 1.0.0` / `^ 1.0.0` / `~ 5.2` 在切 token 前压缩比较符后的
+  空白，不再因为把 `>=` 单独当版本解析而拒绝。新增 `scripts/tests/plugin-compat.test.mjs`
+  （`*`/`x`、带空格范围、`checkCompatibility`）。
+- **文件揭示用户接管**：`FileList` 的清除监听从列表容器改挂 `window` 捕获阶段——
+  键盘焦点在祖先分区、方向键/Home 由 ExplorerTab 在 window 处理，原监听收不到；
+  预览分隔条也在容器外。帧内 4 次重试改为每帧读取 `revealTargetRef`，用户接管后
+  立即停止补滚。e2e 134 补上选中断言，并新增「Home 后改窗口尺寸不得跳回旧目标」。
+- 单测：`test:plugins-host` 32 项通过（新增 3 项兼容性测试）。
+
 ## v5.2.1013 — 插件停机兜底 / CLI 输出目录安全修复
 
 - 版本号升至 `5.2.1013`；AppImage 产物名变为

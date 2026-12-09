@@ -84,11 +84,12 @@ const FM1_IFACE = 'org.freedesktop.FileManager1';
     });
 
     // 选中落定（崩溃路径下 waitFor 会超时，再由下面的边界断言给出可读结论）
-    await h.waitFor(
+    const selectedOk = await h.waitFor(
       win,
       `document.querySelector('.file-list-item[data-path="${targetPath}"]')?.className.includes('selected')`,
       20000,
-    ).catch(() => null);
+    ).then(() => true).catch(() => false);
+    h.assert.strictEqual(selectedOk, true, 'ShowItems 后目标条目应处于选中态');
 
     // 1) 不得被错误边界接管（崩溃路径的直接症状）
     const health = await h.js(win, `(() => {
@@ -148,6 +149,31 @@ const FM1_IFACE = 'org.freedesktop.FileManager1';
       `预览面板应实际挤压文件区（实际：${JSON.stringify(inView.value)}）`);
     h.assert.ok((inView.value?.panelW ?? 0) > 100,
       `预览面板应占据可观宽度（实际：${inView.value?.panelW}px）`);
+
+    // 3) 用户键盘接管后，尺寸变化不得把视图拉回旧揭示目标。
+    //    keydown 焦点在 [data-kb-zone="files"]（列表容器的祖先），
+    //    清除监听必须挂 window，不能挂列表容器。
+    const targetVisibleProbe = `(() => {
+      const cont = document.querySelector('.file-list-container');
+      const el = cont?.querySelector('.file-list-item[data-path="${targetPath}"]');
+      if (!cont || !el) return false;
+      const cr = cont.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return r.top >= cr.top - 1 && r.bottom <= cr.bottom + 1;
+    })()`;
+    await h.js(win, `document.querySelector('[data-kb-zone="files"]')?.focus(); true`);
+    await h.key(win, 'Home');
+    await h.sleep(200);
+    const targetAfterHome = (await h.js(win, targetVisibleProbe)).value;
+    h.assert.strictEqual(targetAfterHome, false, 'Home 跳到首项后，旧目标不应仍在视口内');
+
+    const [width, height] = win.getContentSize();
+    win.setContentSize(Math.max(500, width - 160), height);
+    await h.sleep(500);
+    const targetAfterResize = (await h.js(win, targetVisibleProbe)).value;
+    h.assert.strictEqual(targetAfterResize, false,
+      '键盘接管后再改窗口尺寸，列表不应自动跳回旧揭示目标');
+    win.setContentSize(width, height);
 
     bus.disconnect();
   });

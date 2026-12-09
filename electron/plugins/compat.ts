@@ -89,8 +89,10 @@ function parseRangeVersion(text: string): { parts: VersionParts; wildcard: boole
  * @returns 上界版本。
  */
 function wildcardUpperBound(parts: VersionParts): VersionParts {
+  // 单独的 `*` / `x` 是无约束：不能算成 `<1.0.0`（宿主 5.x / API 1.0.0
+  // 都会被误判不兼容）。用正无穷做上界，保留 `1.x` 等带前缀通配的推导。
+  if (parts.length === 0) return [Number.POSITIVE_INFINITY];
   const upper = [0, 0, 0];
-  if (parts.length === 0) return [1, 0, 0];
   for (let i = 0; i < parts.length; i += 1) upper[i] = parts[i];
   const index = Math.max(0, parts.length - 1);
   upper[index] += 1;
@@ -164,7 +166,10 @@ export function satisfiesRange(version: string, range: string): boolean {
       for (let i = 0; i < low.parts.length; i += 1) lowParts[i] = low.parts[i];
       return compareVersions(parsedVersion, lowParts) >= 0 && compareVersions(parsedVersion, high.parts) <= 0;
     }
-    const tokens = group.split(/\s+/).filter(Boolean);
+    // 允许比较符与版本之间带空格（`>= 1.0.0` / `^ 1.0.0`）：
+    // 先压缩成 `>=1.0.0` 再按空白切 token，否则 `>=` 会被单独解析而失败。
+    const compact = group.replace(/(>=|<=|>|<|=|\^|~)\s+/g, '$1');
+    const tokens = compact.split(/\s+/).filter(Boolean);
     return tokens.every((token) => satisfiesToken(parsedVersion, token));
   });
 }

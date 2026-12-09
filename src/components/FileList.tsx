@@ -346,8 +346,11 @@ const FileListComponent: React.FC<FileListProps> = ({
       frames += 1;
       const el = listImperativeRef.current;
       const cur = renderLayoutRef.current;
-      if (el && el.element?.isConnected && cur) {
-        const i = findItemIndexOfPath(cur.items, targetFile.path);
+      // 用户接管后 clearTarget 已把 ref 置空：立即停止剩余帧的重试，
+      // 不再用闭包里的旧目标把视图拉回去。
+      const targetPath = revealTargetRef.current;
+      if (el && el.element?.isConnected && cur && targetPath) {
+        const i = findItemIndexOfPath(cur.items, targetPath);
         if (i >= 0 && i < cur.items.length) {
           el.scrollToRow({ index: i, align: "smart" });
         }
@@ -421,16 +424,19 @@ const FileListComponent: React.FC<FileListProps> = ({
       raf = requestAnimationFrame(tick);
     });
     ro.observe(el);
-    // 用户接管：任何主动操作后不再自动跟随（捕获阶段，先于列表自身处理）
-    el.addEventListener("pointerdown", clearTarget, true);
-    el.addEventListener("wheel", clearTarget, { capture: true, passive: true });
-    el.addEventListener("keydown", clearTarget, true);
+    // 用户接管：任何主动操作后不再自动跟随。
+    // 必须挂 window 捕获：键盘焦点在父级 [data-kb-zone="files"]、方向键/Home
+    // 由 ExplorerTab 在 window 上处理，keydown 不会向下冒泡进列表容器；
+    // 预览分隔条也在容器外，拖拽时不会触发列表的 pointerdown。
+    window.addEventListener("pointerdown", clearTarget, true);
+    window.addEventListener("wheel", clearTarget, { capture: true, passive: true });
+    window.addEventListener("keydown", clearTarget, true);
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
-      el.removeEventListener("pointerdown", clearTarget, true);
-      el.removeEventListener("wheel", clearTarget, true);
-      el.removeEventListener("keydown", clearTarget, true);
+      window.removeEventListener("pointerdown", clearTarget, true);
+      window.removeEventListener("wheel", clearTarget, true);
+      window.removeEventListener("keydown", clearTarget, true);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- listImperativeRef 为稳定 ref 对象
   }, []);
