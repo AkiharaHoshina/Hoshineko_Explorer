@@ -1,5 +1,15 @@
 # 更新日志
 
+## v5.2.1015 — 关于页横幅按明暗主题切换
+
+- 版本号升至 `5.2.1015`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1015.AppImage` / `HoshinekoFM-5.2.1015-size.AppImage`。
+- 设置 → 关于页横幅改为 `assets/banner_dark.png`（暗色）/ `assets/banner_light.png`
+  （亮色），用 `<picture>` + `prefers-color-scheme` 由浏览器按当前主题选择，
+  主题切换（含跟随系统）即时生效，不需要 React 重渲染。
+- 图片固有尺寸更新为 1063×250，预留高度避免加载位移；e2e 04 增加暗/亮两种
+  `currentSrc` 与真实宽度断言。
+
 ## v5.2.1014 — 插件版本范围通配修复 / 文件揭示用户接管
 
 - 版本号升至 `5.2.1014`；AppImage 产物名变为

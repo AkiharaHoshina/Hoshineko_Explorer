@@ -278,6 +278,11 @@
 }
 
 /* 关于页横幅：标题与测试阶段之间的整宽图片 */
+.settings-about-banner-picture {
+  display: block;
+  width: 100%;
+}
+
 .settings-about-banner {
   display: block;
   width: 100%;

@@ -21,7 +21,8 @@ import hoshinaAvatar from '../../../assets/hoshina.jpg';
 import sbchildAvatar from '../../../assets/sbchild.jpg';
 import bhimio1Avatar from '../../../assets/bhimio1.jpg';
 import saoriAvatar from '../../../assets/saori.jpg';
-import bannerImage from '../../../assets/banner.png';
+import bannerDark from '../../../assets/banner_dark.png';
+import bannerLight from '../../../assets/banner_light.png';
 
 // ══════════════════════════════════════════════════════════════════════
 // review 26 设置页面化：各分类页（settings://<cat>）。全部设置立即生效。
@@ -1114,19 +1115,22 @@ export const AboutSettings: React.FC = () => {
   return (
     <>
       {/* 关于页横幅：位于页面标题（关于）与测试阶段行之间。
-          width/height 属性值 = 图片真实像素尺寸（assets/banner.png 1026×250）：
+          width/height 属性值 = 图片真实像素尺寸（assets/banner_dark.png / banner_light.png 1063×250）：
           浏览器据此在**图片加载完成前**就按比例预留高度，避免解码后内容突然
           变高导致的布局位移（CLS）。注意焦点滚动「宿主底部被裁」是另一件事
           （Chromium 只滚内层 focusable），由 SettingsPage 的
           handlePageFocusFollow 统一兜底，与本属性无关。 */}
-      <img
-        className="settings-about-banner"
-        src={bannerImage}
-        alt="Hoshineko"
-        width={1026}
-        height={250}
-        draggable={false}
-      />
+      <picture className="settings-about-banner-picture">
+        <source media="(prefers-color-scheme: dark)" srcSet={bannerDark} width={1063} height={250} />
+        <img
+          className="settings-about-banner"
+          src={bannerLight}
+          alt="Hoshineko"
+          width={1063}
+          height={250}
+          draggable={false}
+        />
+      </picture>
       {/* review 29.2：测试阶段（Anyneko (Modular Experimental)）行位于版本之前，UI 与版本号行一致 */}
       <div className="settings-about-row">
         <span className="settings-row__label">{t('settings.beta_stage')}</span>

@@ -76,6 +76,32 @@ const h = require('./harness.cjs');
     })()`);
     h.assert.ok(betaInfo.value.betaIdx >= 0 && betaInfo.value.betaIdx < betaInfo.value.verIdx, `测试阶段行应位于版本行之前（实际 ${JSON.stringify(betaInfo.value)}）`);
     h.assert.strictEqual(betaInfo.value.betaVal, 'Anyneko (Modular Experimental)', `测试阶段值应为 Anyneko (Modular Experimental)（实际 ${betaInfo.value.betaVal}）`);
+
+    // 关于页横幅：暗色/亮色各用一张图，由 prefers-color-scheme 选择
+    const readBanner = `(() => {
+      const pic = document.querySelector('.settings-about-banner-picture');
+      const img = pic?.querySelector('img');
+      const source = pic?.querySelector('source');
+      return {
+        hasPicture: !!pic,
+        media: source?.getAttribute('media') ?? '',
+        src: img?.currentSrc ?? '',
+        width: img?.naturalWidth ?? 0,
+        dark: matchMedia('(prefers-color-scheme: dark)').matches,
+      };
+    })()`;
+    await h.waitFor(win, `document.querySelector('.settings-about-banner')?.complete === true`, { timeout: 5000 });
+    await h.js(win, `window.electron.setThemeSource('dark')`, true);
+    await h.waitFor(win, `matchMedia('(prefers-color-scheme: dark)').matches && /banner_dark/.test(document.querySelector('.settings-about-banner')?.currentSrc ?? '')`, { timeout: 5000 });
+    const darkBanner = (await h.js(win, readBanner)).value;
+    h.assert.strictEqual(darkBanner.media, '(prefers-color-scheme: dark)');
+    h.assert.ok(/banner_dark/.test(darkBanner.src), `暗色应使用 banner_dark（实际 ${darkBanner.src}）`);
+    h.assert.strictEqual(darkBanner.width, 1063, `横幅真实宽度应为 1063（实际 ${darkBanner.width}）`);
+
+    await h.js(win, `window.electron.setThemeSource('light')`, true);
+    await h.waitFor(win, `!matchMedia('(prefers-color-scheme: dark)').matches && /banner_light/.test(document.querySelector('.settings-about-banner')?.currentSrc ?? '')`, { timeout: 5000 });
+    const lightBanner = (await h.js(win, readBanner)).value;
+    h.assert.ok(/banner_light/.test(lightBanner.src), `亮色应使用 banner_light（实际 ${lightBanner.src}）`);
   });
 
   h.finish();

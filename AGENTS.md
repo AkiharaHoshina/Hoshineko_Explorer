@@ -136,6 +136,8 @@ E2E tests live in `scripts/e2e/`；插件 SDK/CLI 另有 `node --test`（`pnpm r
 - 主题默认值与 `--hoshineko-*`（places/content/tabstrip）都定义在包内 `theme.css`，
   宿主 `src/index.css` 只 `@import`，**不要再在宿主里重复定义**（单源）。
 
+- **关于页横幅按主题切换（v5.2.1015）**：`SettingsCategoryPages` 用 `<picture>` + `<source media="(prefers-color-scheme: dark)">` 选择 `assets/banner_dark.png` / `banner_light.png`；`prefers-color-scheme` 由 `nativeTheme.themeSource` 驱动，跟随系统/强制明暗都会即时切换，不要改成 JS 读 `settings.darkMode`（null=跟随系统时还要重复检测）。横幅真实尺寸 1063×250，`width/height` 必须同步以防 CLS；e2e 04 守护。
+
 ## Style conventions
 - **Indentation**: ESLint enforces 2-space indent (`indent: ['error', 2]`)
 - **Imports**: React imports use `import { ... } from 'react'` pattern.
