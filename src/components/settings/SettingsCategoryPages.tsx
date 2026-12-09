@@ -890,6 +890,8 @@ export const ObjectsSettings: React.FC = () => {
 
 export const PortalSettings: React.FC = () => {
   const s = useSettings();
+  const [killConfirmOpen, setKillConfirmOpen] = useState(false);
+  const [killBusy, setKillBusy] = useState(false);
   const isIntegrationInstalled = Boolean(
     s.integrationStatus &&
       s.integrationStatus.portalConfig &&
@@ -965,6 +967,37 @@ export const PortalSettings: React.FC = () => {
           {t('settings.restart_session_bus')}
         </Button>
       </SettingsRow>
+
+      <SettingsRow
+        icon="power_settings_new"
+        label={t('settings.kill_instance')}
+        rowId="portal-kill-instance"
+        sub={t('settings.kill_instance_desc')}
+      >
+        <Button variant="outlined" disabled={killBusy} onClick={() => setKillConfirmOpen(true)}>
+          {t('settings.kill_instance')}
+        </Button>
+      </SettingsRow>
+      <ConfirmDialog
+        open={killConfirmOpen}
+        title={t('settings.kill_instance')}
+        message={t('settings.kill_instance_confirm')}
+        onConfirm={() => {
+          setKillConfirmOpen(false);
+          setKillBusy(true);
+          const pending = window.electron?.killInstanceAndPortals?.();
+          if (!pending) {
+            setKillBusy(false);
+            showToast(t('settings.kill_instance_failed'), 'error');
+            return;
+          }
+          void pending.catch((error: unknown) => {
+            setKillBusy(false);
+            showToast(`${t('settings.kill_instance_failed')}: ${(error as Error)?.message ?? String(error)}`, 'error');
+          });
+        }}
+        onCancel={() => setKillConfirmOpen(false)}
+      />
     </>
   );
 };

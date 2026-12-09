@@ -13,6 +13,7 @@ import { readOpenRule, writeOpenRule, deleteOpenRule, listOpenRules, clearAllOpe
 import { launchWithApp } from '../openLaunch';
 import { getLastBackendRegistration } from '../backends';
 import { quoteExecArg } from '../launcherEntry';
+import { killPortalProcesses } from '../portalProcesses';
 import { listRegisteredMime } from '../mimeRegistry';
 import { PORTAL_BUS_NAME, PORTAL_FILE_CHOOSER_PATH, PORTAL_FILE_CHOOSER_IFACE } from './portalFileChooser';
 import { FILE_MANAGER1_NAME, FILE_MANAGER1_PATH, FILE_MANAGER1_IFACE } from './fileManager1';
@@ -1420,6 +1421,24 @@ export function registerSystemHandlers(
   };
 
   ipcMain.handle('system:get-system-integration-status', () => getIntegrationStatus());
+
+  /**
+   * 「杀死当前实例并退出」：结束 Hoshineko 自己的 portal 常驻（桥/选择器/
+   * FileManager1），返回结果后退出当前 GUI。
+   *
+   * 不动系统共享的 xdg-desktop-portal / gnome / gtk 后端。延迟退出是为了
+   * 让 IPC 响应先送到渲染层；`app.quit` 负责配置落盘，2s 后仍未退出则
+   * 强制 `app.exit`。
+   */
+  ipcMain.handle('system:kill-instance-and-portals', async () => {
+    const result = await killPortalProcesses();
+    setTimeout(() => {
+      app.quit();
+      const force = setTimeout(() => app.exit(0), 2000);
+      force.unref?.();
+    }, 200);
+    return { ok: true, ...result };
+  });
 
   /**
    * 后端总线名冲突报告（注册失败时由 main.ts 发起探测；未发起/无冲突

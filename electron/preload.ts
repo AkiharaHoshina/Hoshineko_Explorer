@@ -440,6 +440,8 @@ contextBridge.exposeInMainWorld('electron', {
   getBackendConflicts: () => ipcRenderer.invoke('system:get-backend-conflicts'),
   /** 重启会话总线（清除僵尸占名；成功后主进程自动重新注册后端） */
   restartSessionBus: () => ipcRenderer.invoke('system:restart-session-bus'),
+  /** 结束当前实例与所有 Hoshineko portal 常驻（桥/选择器/FileManager1） */
+  killInstanceAndPortals: () => ipcRenderer.invoke('system:kill-instance-and-portals'),
   /** 自定义标题栏窗口控制 */
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   toggleMaximizeWindow: () => ipcRenderer.invoke('window:toggle-maximize'),

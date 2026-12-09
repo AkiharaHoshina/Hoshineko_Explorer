@@ -14,7 +14,7 @@ const EXPECTED = {
   files: 14,
   display: 5,
   search: 4,
-  portal: 3,
+  portal: 4,
   shortcut: 2,
   i18n: 1,
   defaultrecovery: 1,

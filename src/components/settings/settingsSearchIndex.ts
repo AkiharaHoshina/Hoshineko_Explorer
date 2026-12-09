@@ -73,6 +73,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { rowId: 'portal-default-file-manager', cat: 'portal', section: null, labelKey: 'settings.default_file_manager', icon: 'folder_shared', keywords: ['设为默认', '默认文件管理器'] },
   { rowId: 'portal-system-integration', cat: 'portal', section: null, labelKey: 'settings.system_integration', icon: 'widgets', keywords: ['portal', '安装', '卸载', '集成', 'integration'] },
   { rowId: 'portal-restart-session-bus', cat: 'portal', section: null, labelKey: 'settings.restart_session_bus', icon: 'sync', keywords: ['会话总线', 'dbus', '重启'] },
+  { rowId: 'portal-kill-instance', cat: 'portal', section: null, labelKey: 'settings.kill_instance', icon: 'power_settings_new', keywords: ['杀死', '退出', '实例', 'portal', '进程'] },
   // ── 快捷方式 ──
   { rowId: 'shortcut-desktop-entry', cat: 'shortcut', section: null, labelKey: 'settings.desktop_entry', subKey: 'settings.desktop_entry_desc', icon: 'desktop_windows', keywords: ['桌面图标', '快捷方式', 'desktop'] },
   { rowId: 'shortcut-app-menu-entry', cat: 'shortcut', section: null, labelKey: 'settings.app_menu_entry', subKey: 'settings.app_menu_entry_desc', icon: 'apps', keywords: ['应用程序菜单', '菜单条目', '快捷方式', 'launcher'] },

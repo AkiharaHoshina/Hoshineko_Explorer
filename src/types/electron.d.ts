@@ -616,6 +616,16 @@ export interface IElectronAPI {
       output?: string;
       error?: string;
     }>;
+    /**
+     * 结束当前实例与所有 Hoshineko portal 常驻进程（名字桥 / 选择器 /
+     * FileManager1），返回后当前实例退出。系统共享的 xdg-desktop-portal
+     * 后端不受影响。
+     */
+    killInstanceAndPortals: () => Promise<{
+      ok: boolean;
+      killed: number[];
+      failed: number[];
+    }>;
     /** 自定义标题栏窗口控制（frameless 窗口） */
     minimizeWindow: () => Promise<void>;
     toggleMaximizeWindow: () => Promise<boolean>;

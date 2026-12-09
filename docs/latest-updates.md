@@ -1,5 +1,19 @@
 # 更新日志
 
+## v5.2.1017 — 系统集成：杀死当前实例并退出
+
+- 版本号升至 `5.2.1017`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1017.AppImage` / `HoshinekoFM-5.2.1017-size.AppImage`。
+- 设置 → 系统集成新增「杀死当前实例并退出」按钮（带确认框）。确认后：
+  - 按 `/proc` 扫描并结束本用户的 Hoshineko portal 常驻：名字桥、
+    `--portal-service` / `--portal` 选择器、`--filemanager1`；
+  - 不碰系统共享的 xdg-desktop-portal / gnome / gtk 后端；
+  - 返回结果后当前实例走 `app.quit()` 正常落盘退出，2 秒未退则强制退出。
+- 按钮用于清理卡死 portal / 残留常驻进程后重新启动应用；portal 集成配置
+  本身保留，下次 FileChooser 请求会重新由 D-Bus 激活。
+- 12 语言文案、设置搜索索引登记与分类计数更新；新增 e2e 138（按钮/确认框）
+  与 portal 进程扫描单测。
+
 ## v5.2.1016 — 启动前单实例版本预检
 
 - 版本号升至 `5.2.1016`；AppImage 产物名变为
