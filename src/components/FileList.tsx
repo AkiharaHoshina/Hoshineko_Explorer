@@ -181,6 +181,17 @@ const FileListComponent: React.FC<FileListProps> = ({
   /** 渲染期布局快照（columns/items 与渲染同源）：方向键导航滚动效果用，
    *  避免效果内重算 columns 与渲染出现偏差 */
   const renderLayoutRef = useRef<{ columns: number; items: ListItem[] } | null>(null);
+  /**
+   * 「揭示并选中」的目标路径（启动定位 ShowItems / 定位到所在文件夹）。
+   *
+   * 揭示的滚动发生在选中**之前**的布局上：选中条目会让预览面板出现，
+   * 文件区宽度当场变窄 → 网格列数变化 → 目标被挪到另一行，视图停在
+   * 旧位置（issue #31 第 2 条）。这里记住目标，容器尺寸变化（ResizeObserver）
+   * 后按最新布局再滚一次（`align: 'smart'` 在目标已完整可见时不滚动，
+   * 不会打断用户）。用户一旦自己操作（点击/滚轮/按键）即清除，之后
+   * 缩放窗口不再把视图拽回目标。
+   */
+  const revealTargetRef = useRef<string | null>(null);
 
   const {
     isSelectingRef,
@@ -227,6 +238,9 @@ const FileListComponent: React.FC<FileListProps> = ({
   useEffect(() => {
     if (prevCurrentPathRef.current === currentPath) return;
     prevCurrentPathRef.current = currentPath;
+    // 换目录即放弃上一目录的揭示目标：否则之后容器尺寸变化（缩放窗口）
+    // 可能把同名条目当成旧目标去滚动
+    revealTargetRef.current = null;
     const listElNow = listImperativeRef.current;
     // 空目录无行可滚（scrollToRow 对 rowCount=0 抛 RangeError）
     if (!listElNow || files.length === 0) return;
@@ -267,33 +281,38 @@ const FileListComponent: React.FC<FileListProps> = ({
     const listElNow = listImperativeRef.current;
     if (!listElNow || !listElNow.element) return; // 列表未挂载/容器未就绪：不消费目标，等挂载后重试
 
+    const targetFile = files[idx];
+
     prevScrollTargetRef.current = scrollKey;
 
-    // Compute flattened index using the same logic as the render
-    const containerWidth = listElNow.element?.parentElement?.clientWidth ?? 600;
-    const columns =
-      viewMode === "grid"
-        ? Math.max(1, Math.floor((containerWidth + 8) / (iconSize + 40)))
-        : 0;
-    const items = flattenItems(files, effectiveGrouping, viewMode, columns, groupInfo);
-    let flattenedIdx = -1;
-    let foundFileIdx = 0;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (item.kind === "file" || item.kind === "grid-row") {
-        const fileList = item.kind === "file" ? [item.file] : item.files;
-        for (let fi = 0; fi < fileList.length; fi++) {
-          if (foundFileIdx === idx) {
-            flattenedIdx = i;
-            break;
-          }
-          foundFileIdx++;
-        }
-        if (flattenedIdx !== -1) break;
-      }
+    /**
+     * 目标行号（扁平条目的行索引）。
+     *
+     * **必须与渲染同源**：用渲染期布局快照换算，而不是按 DOM 宽度重算
+     * 列数——`scrollToRow` 的行号是与 `rowCount`（= 渲染时的 items 长度）
+     * 绑定的。揭示流程里选中条目会让预览面板出现，容器宽度当场变窄，
+     * 但 AutoSizer 的测量经 ResizeObserver 晚一帧才生效：此刻 DOM 已经是
+     * 窄宽度（重算列数变少 → 行数变多 → 行号更大），List 却还是宽宽度
+     * 渲染的行数——行号越界，react-window 直接抛
+     * `RangeError: Invalid index specified: N`，整个窗口被错误边界接管
+     * （issue #31「在文件管理器中显示」偶发报错）。快照法保证行号一定
+     * 落在当前 List 的 rowCount 内。
+     */
+    const layout = renderLayoutRef.current;
+    let flattenedIdx = layout ? findItemIndexOfPath(layout.items, targetFile.path) : -1;
+    if (flattenedIdx === -1) {
+      // 兜底：快照缺失/尚未含目标（首帧测量前、List 未渲染）时按当前
+      // DOM 宽度重算，并钳制到有效行——宁可就近落位，也不能越界抛错。
+      const containerWidth = listElNow.element?.parentElement?.clientWidth ?? 600;
+      const columns =
+        viewMode === "grid"
+          ? Math.max(1, Math.floor((containerWidth + 8) / (iconSize + 40)))
+          : 0;
+      const items = flattenItems(files, effectiveGrouping, viewMode, columns, groupInfo);
+      flattenedIdx = findItemIndexOfPath(items, targetFile.path);
     }
 
-    if (flattenedIdx !== -1) {
+    if (flattenedIdx >= 0) {
       // 冷缓存竞态（react-window v2 边界缓存 + 挂载期测量）：
       // 列表刚挂载时边界缓存只有已渲染行（容器未测量时仅分组头），
       // scrollToRow 按「最后已测量行」外推总高度——spacer 高度与滚动
@@ -305,17 +324,24 @@ const FileListComponent: React.FC<FileListProps> = ({
       // 一次即按正确总高落位——双击调用间必须隔一次渲染，否则第二次
       // 仍被旧的 spacer 高度钳制（实测双同步调用无效）。
       listElNow.scrollToRow({ index: flattenedIdx, align: "smart" });
+      // 迟到布局（预览面板/分隔条改变列数）会把目标挪到另一行：记下目标，
+      // 由下方 ResizeObserver 效果在容器尺寸变化后按最新布局快照补滚。
+      revealTargetRef.current = targetFile.path;
       const scrollEl = listElNow.element;
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          if (scrollEl?.isConnected) {
-            listElNow.scrollToRow({ index: flattenedIdx, align: "smart" });
+          if (!scrollEl?.isConnected) return;
+          // 重算行号（列数/分组可能在两帧之间变化），越界一律放弃
+          const cur = renderLayoutRef.current;
+          if (!cur) return;
+          const i = findItemIndexOfPath(cur.items, targetFile.path);
+          if (i >= 0 && i < cur.items.length) {
+            listElNow.scrollToRow({ index: i, align: "smart" });
           }
         });
       });
     }
 
-    const targetFile = files[idx];
     if (targetFile && onSelect) {
       onSelect(targetFile, false, false);
       onScrollToComplete?.();
@@ -334,6 +360,62 @@ const FileListComponent: React.FC<FileListProps> = ({
     onScrollToComplete,
     listEl,
   ]);  
+
+  // 揭示目标的迟到重滚：容器尺寸变化（预览面板出现/分隔条拖动/窗口缩放）
+  // 会改变网格列数 → 目标行变化、旧滚动位置失效。等 AutoSizer 用新尺寸
+  // 重渲染（两次 rAF，与上面揭示效果的二次校正同款）后，按最新布局快照
+  // 再滚一次；`align: 'smart'` 在目标已完整可见时退化为不滚动，不会在
+  // 用户只是缩放窗口时把视图拽走。目标在下列情况清除：目标不在当前布局
+  // （换目录/被筛掉）、用户自己操作（指针/滚轮/按键——此后不再跟随）。
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let lastW = el.clientWidth;
+    let lastH = el.clientHeight;
+    let raf = 0;
+    const clearTarget = () => {
+      revealTargetRef.current = null;
+    };
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      if (!revealTargetRef.current) return;
+      cancelAnimationFrame(raf);
+      // 两次 rAF：AutoSizer 的 ResizeObserver 先触发 setState，重渲染在
+      // 本次回调之后——隔两帧读到的才是新列数下的布局快照。
+      raf = requestAnimationFrame(() => {
+        raf = requestAnimationFrame(() => {
+          const target = revealTargetRef.current;
+          if (!target) return;
+          const listElNow = listImperativeRef.current;
+          const cur = renderLayoutRef.current;
+          if (!listElNow || !cur) return;
+          const i = findItemIndexOfPath(cur.items, target);
+          if (i < 0 || i >= cur.items.length) {
+            revealTargetRef.current = null;
+            return;
+          }
+          listElNow.scrollToRow({ index: i, align: "smart" });
+        });
+      });
+    });
+    ro.observe(el);
+    // 用户接管：任何主动操作后不再自动跟随（捕获阶段，先于列表自身处理）
+    el.addEventListener("pointerdown", clearTarget, true);
+    el.addEventListener("wheel", clearTarget, { capture: true, passive: true });
+    el.addEventListener("keydown", clearTarget, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      el.removeEventListener("pointerdown", clearTarget, true);
+      el.removeEventListener("wheel", clearTarget, true);
+      el.removeEventListener("keydown", clearTarget, true);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- listImperativeRef 为稳定 ref 对象
+  }, []);
 
   // 方向键导航滚动：scrollToPath 变化时滚动到该条目所在行。
   // 列表未挂载时不消费目标（等 listEl 就绪后效果重试再滚）。

@@ -36,6 +36,19 @@
     **harness 不隔离 HOME**（`fs:get-home` 走真实 `os.homedir()`），所以这条在 HOME 很大或
     挂在网络盘上的机器上更容易触发，与本机表现不一致。
 
+  - **`scrollToRow` 的行号必须与 `rowCount` 同源（别按 DOM 宽度重算列数）**（真实缺陷，
+    issue #31 / e2e 134）：启动定位（FileManager1 `ShowItems`）在**网格视图 + 预览开启**时，
+    选中目标会让预览面板出现、文件区变窄；`scrollToRow` 若是「按 DOM 宽度重算列数 → 行号」，
+    此刻 DOM 已是窄宽度（列更少 → 行更多 → 行号更大），而 List 的 `rowCount` 还是上一帧
+    宽宽度的（AutoSizer 经 ResizeObserver 晚一帧生效）→ 行号越界，react-window 抛
+    `RangeError: Invalid index specified: N`，**整个窗口被错误边界接管**（用户看到
+    「出了点问题。」，看起来像「启动就报错」）。行号一律取自渲染期布局快照
+    （`renderLayoutRef`，与 `rowCount` 同一个 items 数组），延迟补滚时重算并校验。
+    另外列表宽度变化（预览出现 / 分隔条 / 缩放）后目标行会变，需要按新布局再滚一次
+    （`align:'smart'` 已可见时不滚；用户自己操作后停止跟随）。
+    **用例侧**：这类断言不能只看「选中了」，要同时断言**目标完整在视口内**，并等预览面板
+    （lazy chunk）挂载后用条件等待，不要盲 sleep。
+
   - **不要用「某个类不存在」当视图信号**（v4.0.1000 设置页面化踩中）：设置页不渲染
     `.file-preview-panel`，`!document.querySelector('.file-preview-panel')` 在设置页上恒为真；
     点 Places 之后要等 `[data-kb-zone="files"]` **且** `!document.querySelector('.settings-page')`。
