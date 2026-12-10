@@ -1,5 +1,21 @@
 # 更新日志
 
+## v5.2.1025 — e2e 会话环境守卫：禁止测试 display 污染真实会话
+
+- 版本号升至 `5.2.1025`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1025.AppImage` / `HoshinekoFM-5.2.1025-size.AppImage`。
+- **新增 `scripts/e2e/run-headless.sh`**：每次运行唯一 display 名、起停 mutter、
+  单用例超时/重试、会话环境快照与恢复（退出/每个用例后校验）、按失败数返回退出码。
+  `pnpm run e2e:headless` 先 build 再跑全量。
+- **事故背景**：无头 mutter 创建 socket 后会调用 `set_gnome_env("WAYLAND_DISPLAY", ...)`
+  （`src/wayland/meta-wayland.c`）；没有 gnome-session 时回退到 D-Bus
+  `UpdateActivationEnvironment`，dbus-broker 又同步进 `systemd --user`。于是每次
+  无头 e2e 都把真实会话的 `WAYLAND_DISPLAY` 改成测试值，所有 D-Bus 激活的应用
+  （Telegram/Nautilus 等 `DBusActivatable=true`）从启动器打开即崩，终端启动正常。
+  runner 在 mutter 就绪后立即写回快照；文档与 AGENTS 同时禁止全量环境导入。
+- **install.sh**：`apply_gtk_portal_env_now` 在 `HOSHINEKO_E2E` 下直接早退，
+  避免沙箱/e2e 调用在 HOME 判断失效时碰到真实 `systemd --user` 环境。
+
 ## v5.2.1024 — 评审修复：僵尸进程判死 / 权限表收口 / 插件错误码透传
 
 - 版本号升至 `5.2.1024`；AppImage 产物名变为

@@ -457,6 +457,10 @@ install_gtk_portal_env() {
 # 当前会话尽量即时生效：systemd 用户管理器 + D-Bus 激活环境。
 # 仅在安装到真实家目录时执行——e2e 沙箱 HOME 下不污染开发者会话。
 apply_gtk_portal_env_now() {
+  # e2e/沙箱调用连 systemd 用户管理器都不要碰（HOME 判断失效时的双保险）
+  if [ -n "${HOSHINEKO_E2E:-}" ]; then
+    return 0
+  fi
   local real_home
   real_home="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
   [ -n "$real_home" ] && [ "$HOME" = "$real_home" ] || return 0

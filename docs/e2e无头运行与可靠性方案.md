@@ -40,56 +40,33 @@ while [ ! -e "/run/user/$(id -u)/hoshineko-e2e" ]; do sleep 0.2; done
   「点最大化」实际变成「还原」（e2e 15 踩中，见 §3 K1）；
 - 不要传 `DISPLAY`，不要安装/启动任何 X server。
 
+> ⚠️ 手工这样起 mutter 会立刻把真实会话的 `WAYLAND_DISPLAY` 改成测试值
+> （mutter 的 `set_gnome_env()`，见 §2.5）。日常请直接用 §2.2 的 runner；
+> 这一节只用于理解/排查。
+
 ### 2.2 跑用例
 
 ```bash
-export WAYLAND_DISPLAY=hoshineko-e2e
-pnpm exec electron scripts/e2e/01-file-list.test.cjs        # 单跑
-pnpm run e2e                                               # 全量（脚本内已 build）
+pnpm run e2e:headless                         # 全量（先 build）
+bash scripts/e2e/run-headless.sh /tmp/opencode/e2e.log \
+     scripts/e2e/01-file-list.test.cjs        # 单跑
 ```
 
-实测（无头 + `WAYLAND_DISPLAY=hoshineko-e2e`）：
+runner（`scripts/e2e/run-headless.sh`）自带：每次唯一的 display 名、起停 mutter、
+单用例超时/重试、会话环境快照与恢复、按失败数返回退出码。**不要再手工
+`export WAYLAND_DISPLAY=...` 跑用例**，原因见 §2.5。
 
-- `01-file-list`、`103-review26-settings-page` 通过；
-- 跑前/跑后 niri 窗口数 **105 → 105**（桌面上 0 个测试窗口）；
-- `15-title-bar` 修掉两个无头专属问题后通过（见 §3）。
-
-### 2.3 全量循环（自包含脚本）
-
-每轮新起 mutter、失败重试一次、汇总里显式列出「重试过的用例」：
+### 2.3 全量循环
 
 ```bash
-#!/usr/bin/env bash
-set -u
-cd "$(dirname "$0")" || exit 1            # 仓库根
-SOCK="/run/user/$(id -u)/hoshineko-e2e"
-LOG=/tmp/opencode/e2e-headless.log
-
-# 新起合成器（虚拟显示器 > 窗口尺寸）
-pkill -f "mutter --headless --wayland --no-x11 --wayland-display hoshineko-e2e" 2>/dev/null
-rm -f "$SOCK" "$SOCK.lock"
-mutter --headless --wayland --no-x11 --wayland-display hoshineko-e2e \
-       --virtual-monitor 1920x1080 >/tmp/opencode/mutter.log 2>&1 &
-for _ in $(seq 1 50); do [ -e "$SOCK" ] && break; sleep 0.2; done
-
-export WAYLAND_DISPLAY=hoshineko-e2e
-: > "$LOG"
-pass=0; fail=0; retried=""; failed=""
-for f in scripts/e2e/*.test.cjs; do
-  ok=0
-  for attempt in 1 2; do
-    if timeout 240 pnpm exec electron "$f" >>"$LOG" 2>&1; then ok=1; break; fi
-    [ "$attempt" = 1 ] && { retried="$retried $f"; sleep 1; }
-  done
-  if [ "$ok" = 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); failed="$failed $f"; fi
-  echo "$([ "$ok" = 1 ] && echo PASS || echo FAIL) $f"
-done
-echo "===== HEADLESS pass=$pass fail=$fail"
-[ -n "$retried" ] && { echo "RETRIED（flake，需排查）:"; printf '  %s\n' $retried; }
-[ -n "$failed" ]  && { echo "FAILED:"; printf '  %s\n' $failed; }
+pnpm run e2e:headless
 ```
 
 `RETRIED` 列表是重点关注对象：它不是「通过」，而是**还没定性的 flake**（P1-4）。
+
+> 历史版本在文档里内联过一份等价脚本（固定 display 名 + 裸 `export`），
+> 已删除。手工裸 `export` 还会把测试环境留在自己的 shell 里，配合 mutter 的
+> 导入更容易踩 §2.5，日常统一走 runner。
 
 ### 2.4 为什么不用另外两条路
 
@@ -98,6 +75,43 @@ echo "===== HEADLESS pass=$pass fail=$fail"
 | `xvfb-run -a` | 放弃 | 需 `xorg-x11-server-Xvfb`（本机未装、装它还要 root）；本质是 X11，与「不要依赖 xorg」冲突 |
 | `electron --ozone-platform=headless` | 放弃 | 本机实测 `SIGSEGV`（`--disable-gpu` 亦然），Electron 43 不可用 |
 | niri「隐藏工作区」 | 保底 | 需 `HOSHINEKO_E2E_HIDDEN_WS=1`；窗口仍会在真实会话里创建/映射，**会闪一下焦点**，只在 headless 不可用时启用 |
+
+### 2.5 会话环境不能导入（2026-12 事故）
+
+根因在 **mutter 自己**：`mutter --headless --wayland-display X` 创建 socket 后会调用
+`set_gnome_env ("WAYLAND_DISPLAY", X)`（`src/wayland/meta-wayland.c`）。没有
+gnome-session 时它回退到 `org.freedesktop.DBus.UpdateActivationEnvironment`，而本机
+dbus-broker 会把这个变量同步进 `systemd --user`。所以**每次无头 e2e 启动 mutter 都会
+把真实会话的 `WAYLAND_DISPLAY` 改成测试值**，与是否有人手动导入无关。之后所有
+D-Bus 激活的应用（`.desktop` 里 `DBusActivatable=true`，如 Telegram / Nautilus）
+由 `systemd --user` 拉起，拿到不存在的 socket → `Failed to create wl_display` /
+core dump；而 wofi 直接 exec 的应用不受影响，所以现象是「启动器打不开，终端能开」。
+
+另外，手动在 e2e shell 里做全量导入（`dbus-update-activation-environment --all`、
+不带变量名的 `systemctl --user import-environment`）仍然要禁止——它会把 PATH、
+`PWD` 等整套环境一起灌进会话，问题同类且更难排查。
+
+注意 systemd 用户管理器环境和 D-Bus 激活环境是两份状态：
+
+- `systemctl --user show-environment` 只能确认前者；
+- 修复/导入一律显式列变量名：`dbus-update-activation-environment --systemd VAR=val`
+  会同时写 D-Bus 激活环境与 systemd；只跑 `systemctl --user set-environment`
+  修不到 D-Bus 那份；
+- 不要用重启 `dbus-broker` 来「清环境」（影响面大，且 systemd 那份污染还在）。
+
+发生后的止损：
+
+```bash
+systemctl --user set-environment WAYLAND_DISPLAY=<真实 display>
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY=<真实 display>
+# 可选：重启继承旧环境的常驻服务（不是修复环境源头的必需步骤）
+systemctl --user restart xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome
+```
+
+runner 在 mutter 就绪后立即写回快照（把污染窗口压到 1 秒内），之后每个用例再校验一次；
+但它**不是隔离**：D-Bus 激活环境没有公开 getter，只能「写入正确值」；要彻底隔离，
+只渲染的用例可以加 `dbus-run-session`，桌面集成类用例必须用独立用户 / 完整隔离会话
+（私有 bus + 真实 `systemctl --user` 是混合状态，行为会变）。
 
 ## 三、无头环境实测坑点
 
