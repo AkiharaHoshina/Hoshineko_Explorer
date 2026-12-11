@@ -22,6 +22,10 @@
 #   - 真正的隔离见 docs/e2e无头运行与可靠性方案.md §2.5：只渲染的用例可加
 #     `dbus-run-session`，桌面集成类用例必须用独立用户/完整隔离会话。
 set -u
+# 防止从 Electron 宿主/工具链继承的 ELECTRON_RUN_AS_NODE=1：否则
+# `pnpm exec electron` 会以纯 Node 运行测试文件，harness 里的
+# protocol.registerSchemesAsPrivileged 直接 undefined。
+unset ELECTRON_RUN_AS_NODE
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)

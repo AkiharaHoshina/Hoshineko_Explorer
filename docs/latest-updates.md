@@ -1,5 +1,15 @@
 # 更新日志
 
+## v5.2.1026 — 无头 e2e runner 清理宿主环境变量
+
+- 版本号升至 `5.2.1026`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1026.AppImage` / `HoshinekoFM-5.2.1026-size.AppImage`。
+- `scripts/e2e/run-headless.sh` 开头 `unset ELECTRON_RUN_AS_NODE`：
+  从 Electron 宿主/工具链继承 `ELECTRON_RUN_AS_NODE=1` 时，`pnpm exec electron`
+  会以纯 Node 运行测试文件，harness 报
+  `protocol.registerSchemesAsPrivileged` undefined，全部用例假失败。
+- 已在继承该变量的真实环境验证：修复后 `129`、`134` 均通过。
+
 ## v5.2.1025 — e2e 会话环境守卫：禁止测试 display 污染真实会话
 
 - 版本号升至 `5.2.1025`；AppImage 产物名变为
