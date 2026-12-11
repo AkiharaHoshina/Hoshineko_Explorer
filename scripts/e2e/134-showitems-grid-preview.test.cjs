@@ -163,17 +163,40 @@ const FM1_IFACE = 'org.freedesktop.FileManager1';
     })()`;
     await h.js(win, `document.querySelector('[data-kb-zone="files"]')?.focus(); true`);
     await h.key(win, 'Home');
-    await h.sleep(200);
-    const targetAfterHome = (await h.js(win, targetVisibleProbe)).value;
-    h.assert.strictEqual(targetAfterHome, false, 'Home 跳到首项后，旧目标不应仍在视口内');
+    // 等 Home 的滚动真的落定（条件等待，不盲等固定毫秒）
+    const targetGoneAfterHome = await h
+      .waitFor(win, `!(${targetVisibleProbe})`, { timeout: 5000 })
+      .then(() => true)
+      .catch(() => false);
+    h.assert.strictEqual(targetGoneAfterHome, true, 'Home 跳到首项后，旧目标不应仍在视口内');
 
+    // 改窗口尺寸：先等布局真的换了宽度（证明 AutoSizer/ResizeObserver 已触发），
+    // 再在一个覆盖「揭示重试窗口（≤4 帧）」的观察期里连续采样——负向断言
+    // 无法用单次条件等待表达，只能用采样确认「始终没有跳回」。
+    const beforeResize = (await h.js(
+      win,
+      `document.querySelector('.file-list-container').getBoundingClientRect().width`,
+    )).value;
     const [width, height] = win.getContentSize();
     win.setContentSize(Math.max(500, width - 160), height);
-    await h.sleep(500);
-    const targetAfterResize = (await h.js(win, targetVisibleProbe)).value;
-    h.assert.strictEqual(targetAfterResize, false,
+    await h.waitFor(
+      win,
+      `Math.abs(document.querySelector('.file-list-container').getBoundingClientRect().width - ${beforeResize}) > 40`,
+      { timeout: 8000 },
+    );
+    let cameBack = false;
+    for (let i = 0; i < 10; i += 1) {
+      if ((await h.js(win, targetVisibleProbe)).value) cameBack = true;
+      await h.sleep(80);
+    }
+    h.assert.strictEqual(cameBack, false,
       '键盘接管后再改窗口尺寸，列表不应自动跳回旧揭示目标');
     win.setContentSize(width, height);
+    await h.waitFor(
+      win,
+      `Math.abs(document.querySelector('.file-list-container').getBoundingClientRect().width - ${beforeResize}) < 4`,
+      { timeout: 8000 },
+    ).catch(() => null);
 
     bus.disconnect();
   });

@@ -21,6 +21,15 @@
 
 ## 全部坑点
 
+  - **无头 mutter 启动就会污染真实会话的 WAYLAND_DISPLAY**（2026-12 事故）：
+    `mutter --headless --wayland-display X` 创建 socket 后调用 `set_gnome_env()`，
+    无 gnome-session 时回退到 D-Bus `UpdateActivationEnvironment`，dbus-broker 又会
+    同步进 `systemd --user`。于是 e2e 一跑，真实会话的 `WAYLAND_DISPLAY` 就变成测试
+    值；之后 `DBusActivatable=true` 的应用（Telegram/Nautilus）由 systemd 拉起时
+    连不上 socket（`Failed to create wl_display`），表现为「启动器打不开、终端能开」。
+    一律用 `scripts/e2e/run-headless.sh`（mutter 就绪后立即写回快照 + 每用例校验）；
+    同时禁止 `--all` / 不带变量名的 `import-environment`。止损见
+    `docs/e2e无头运行与可靠性方案.md` §2.5。
   - **选择器的「初始目录加载」是异步的，会覆盖用户导航**（真实缺陷，e2e 32 在别人环境偶发失败）：
     选择器打开时 `getPickerConfig` → `getHomePath` → `stat` → `listDir(默认目录)` 之后才**发起**
     默认加载；慢盘 / 大目录 / 冷缓存下它的结果晚于用户点击返回，把用户刚导航到的目录顶回去。

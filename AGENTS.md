@@ -43,11 +43,11 @@ E2E tests live in `scripts/e2e/`；插件 SDK/CLI 另有 `node --test`（`pnpm r
 - **服务模式真实建窗不用 root 也能测**（e2e `127-service-picker-injection`）：沙箱 `XDG_CONFIG_HOME` 起真实 `electron . --portal`，直接调 impl 后端（`org.freedesktop.impl.portal.desktop.hoshineko`）的 `FileChooser.OpenFile`，CDP 查选择器渲染——不经过 xdg-desktop-portal 前端、不写系统文件、不需要 pkexec。注意开发模式 app name 来自 package.json `name`（userData = `$XDG_CONFIG_HOME/hoshineko-fm`），配置目录仍是 `HoshinekoFM`，快照要写到真实 userData。
 - **无头跑法（不占桌面、不依赖 Xorg、不需 root）**：
   ```bash
-  mutter --headless --wayland --no-x11 --wayland-display hoshineko-e2e \
-         --virtual-monitor 1920x1080 >/tmp/opencode/mutter.log 2>&1 &
-  export WAYLAND_DISPLAY=hoshineko-e2e
-  pnpm exec electron scripts/e2e/<name>.test.cjs   # 或 pnpm run e2e
+  pnpm run e2e:headless                            # 全量（先 build）
+  bash scripts/e2e/run-headless.sh /tmp/opencode/e2e.log scripts/e2e/<name>.test.cjs  # 指定用例
   ```
+  runner 负责：每次唯一的 display 名、起停 mutter、单用例超时/重试、会话环境快照与恢复、按失败数返回退出码。
+  **无头 mutter 本身会污染会话**：它启动时调用 `set_gnome_env("WAYLAND_DISPLAY", ...)`，没有 gnome-session 时经 D-Bus 写进真实 `systemd --user`，导致所有 `DBusActivatable=true` 的应用（Telegram 等）启动即崩。所以必须走 runner（mutter 就绪后立即写回快照），不要自己在交互 shell 里裸 `export WAYLAND_DISPLAY=...` 跑测试；全量环境导入（`--all`、不带变量名的 `import-environment`）同样禁止。
   **不要用 Xvfb**（要装包、本质是 X11）与 Electron 自带 `--ozone-platform=headless`（本机 SIGSEGV）。细节与实测证据见 `docs/e2e无头运行与可靠性方案.md`。
 - 无头三坑（`mutter --headless` 实测）：
   - **虚拟显示器尺寸必须大于窗口默认尺寸**（用 `1920x1080`）：与窗口同为 1400×900 时窗口启动即被判「已最大化」。

@@ -36,7 +36,15 @@ export function registerPluginHandlers(host: PluginHost): void {
       const result = await host.call(id, method, params);
       return { ok: true, result };
     } catch (error) {
-      return fail((error as Error)?.message ?? String(error));
+      const message = (error as Error)?.message ?? String(error);
+      // 插件后端的 JSON-RPC 错误码原样透传：权限拒绝（-32001）与插件内部
+      // 错误（-32603）在渲染层必须可区分，不能一律折叠成安装错误分类。
+      const rpcCode = (error as { code?: unknown }).code;
+      if (typeof rpcCode !== 'number') return fail(message);
+      const data = (error as { data?: unknown }).data;
+      return data === undefined
+        ? { ok: false as const, error: message, rpcCode }
+        : { ok: false as const, error: message, rpcCode, data };
     }
   });
 

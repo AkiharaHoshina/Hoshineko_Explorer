@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { isProcessAlive } from './procAlive';
 
 /**
  * Hoshineko portal 常驻进程发现/终止。
@@ -26,26 +27,6 @@ export interface PortalKillResult {
   killed: number[];
   /** 仍未退出的 PID（通常为权限/僵尸异常） */
   failed: number[];
-}
-
-/**
- * 进程是否仍存在（僵尸按已死亡处理）。
- *
- * @param pid - 进程号。
- * @returns 是否存活。
- */
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  try {
-    const status = fs.readFileSync(`/proc/${pid}/status`, 'utf-8');
-    return !/^State:\s*Z\s/m.test(status);
-  } catch {
-    return true;
-  }
 }
 
 /**
@@ -134,11 +115,11 @@ export async function killPortalProcesses(graceMs = 2000): Promise<PortalKillRes
   }
   const deadline = Date.now() + graceMs;
   while (Date.now() < deadline) {
-    if (procs.every(({ pid }) => !isAlive(pid))) break;
+    if (procs.every(({ pid }) => !isProcessAlive(pid))) break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   for (const { pid } of procs) {
-    if (isAlive(pid)) {
+    if (isProcessAlive(pid)) {
       try {
         process.kill(pid, 'SIGKILL');
       } catch { /* 已退出 */ }
@@ -146,7 +127,7 @@ export async function killPortalProcesses(graceMs = 2000): Promise<PortalKillRes
   }
   await new Promise((resolve) => setTimeout(resolve, 100));
   for (const { pid } of procs) {
-    if (isAlive(pid)) failed.push(pid);
+    if (isProcessAlive(pid)) failed.push(pid);
     else killed.push(pid);
   }
   return { killed, failed };

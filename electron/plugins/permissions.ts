@@ -10,15 +10,35 @@
  */
 import { RpcError } from './rpc';
 
-/** 当前宿主认识的能力名；未知能力只审计，不授予隐含行为。 */
+/**
+ * 宿主认识的权限名（**唯一权威表**）。
+ *
+ * 安装期「未知权限告警」（`manifest.ts` 的 `unknownManifestPermissions`）与
+ * 运行时检查共用这一份，避免两处各写一套标签导致漂移：曾出现 manifest 侧
+ * 认 `network`/`clipboard.read`、broker 侧认 `dialog`/`theme`/裸 `clipboard`，
+ * 结果「声明了不告警但没人检查」与「声明了却被当未知权限告警」同时存在。
+ *
+ * 未实现的能力（`clipboard.*` / `network` / `dialog` / `theme`）先登记在此，
+ * 用于安装期校验与后续接入；真正有检查点的是 `fs.read`/`fs.watch`/
+ * `notifications`。新增能力**只改这里**（AGENTS「新能力先加到这里」）。
+ */
 export const KNOWN_PERMISSIONS = new Set([
   'fs.read',
   'fs.watch',
   'notifications',
-  'clipboard',
+  'clipboard.read',
+  'clipboard.write',
+  'network',
   'dialog',
   'theme',
 ]);
+
+/**
+ * 带命名空间的已知权限前缀（`config.read:<ns>` / `config.write:<ns>`）。
+ *
+ * 前缀后必须还有内容（`config.read:` 单独出现不算已知）。
+ */
+export const KNOWN_PERMISSION_PREFIXES = ['config.read:', 'config.write:'];
 
 /** 权限拒绝错误（JSON-RPC -32001）。 */
 export class PermissionDeniedError extends RpcError {

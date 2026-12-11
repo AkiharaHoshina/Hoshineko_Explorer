@@ -1,7 +1,7 @@
 {
   "name": "hoshineko-fm",
   "private": true,
-  "version": "5.2.1023",
+  "version": "5.2.1025",
   "type": "module",
   "main": "dist-electron/main.js",
   "packageManager": "pnpm@12.24.0+sha512.5f90f50a48aa40f01dc43bd3acb528922fd899d3b909015fdb23af73bb31c578f29ceb29be9a4d6f0146adb34206aac332796043cc5024b815ef76288cbac767",
@@ -15,6 +15,7 @@
     "test:plugins-host": "tsc -p electron/tsconfig.json && node --test scripts/tests/*.test.mjs",
     "test:plugins-python": "PYTHONPATH=packages/plugin-sdk-python python3 -m unittest discover -s packages/plugin-sdk-python/tests",
     "e2e": "pnpm run build && for f in scripts/e2e/*.test.cjs; do pnpm exec electron \"$f\" || exit 1; done",
+    "e2e:headless": "pnpm run build && bash scripts/e2e/run-headless.sh",
     "icons:subset": "python3 scripts/subset-icons.py",
     "electron:dev": "concurrently \"pnpm run dev\" \"wait-on tcp:5173 && tsc -p electron/tsconfig.json && node scripts/set-cjs.cjs && cross-env NODE_ENV=development electron .\"",
     "electron:build": "pnpm run build && node scripts/set-cjs.cjs && electron-builder && node scripts/repack-appimage-store.cjs",

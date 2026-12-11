@@ -1,5 +1,42 @@
 # 更新日志
 
+## v5.2.1025 — e2e 会话环境守卫：禁止测试 display 污染真实会话
+
+- 版本号升至 `5.2.1025`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1025.AppImage` / `HoshinekoFM-5.2.1025-size.AppImage`。
+- **新增 `scripts/e2e/run-headless.sh`**：每次运行唯一 display 名、起停 mutter、
+  单用例超时/重试、会话环境快照与恢复（退出/每个用例后校验）、按失败数返回退出码。
+  `pnpm run e2e:headless` 先 build 再跑全量。
+- **事故背景**：无头 mutter 创建 socket 后会调用 `set_gnome_env("WAYLAND_DISPLAY", ...)`
+  （`src/wayland/meta-wayland.c`）；没有 gnome-session 时回退到 D-Bus
+  `UpdateActivationEnvironment`，dbus-broker 又同步进 `systemd --user`。于是每次
+  无头 e2e 都把真实会话的 `WAYLAND_DISPLAY` 改成测试值，所有 D-Bus 激活的应用
+  （Telegram/Nautilus 等 `DBusActivatable=true`）从启动器打开即崩，终端启动正常。
+  runner 在 mutter 就绪后立即写回快照；文档与 AGENTS 同时禁止全量环境导入。
+- **install.sh**：`apply_gtk_portal_env_now` 在 `HOSHINEKO_E2E` 下直接早退，
+  避免沙箱/e2e 调用在 HOME 判断失效时碰到真实 `systemd --user` 环境。
+
+## v5.2.1024 — 评审修复：僵尸进程判死 / 权限表收口 / 插件错误码透传
+
+- 版本号升至 `5.2.1024`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1024.AppImage` / `HoshinekoFM-5.2.1024-size.AppImage`。
+- **僵尸进程判死**：新增 `electron/procAlive.ts`（`/proc/<pid>/status` 的 `State: Z`
+  按已死亡处理），`instancePreflight.ts` 与 `portalProcesses.ts` 共用。此前启动前
+  版本预检只看 `kill(pid, 0)`，旧实例已成僵尸时会白等 SIGTERM 5s + SIGKILL 2s，
+  然后判定「无法终止旧实例」直接退出——用户侧表现是「新版本起不来」。
+  新增单测 `scripts/tests/proc-alive.test.mjs`（伪造 procRoot 覆盖三态）。
+- **权限表收口**：`KNOWN_PERMISSIONS` / `KNOWN_PERMISSION_PREFIXES` 只在
+  `electron/plugins/permissions.ts` 定义，`manifest.ts` 的安装期未知权限告警改为 import。
+  修复两份表漂移导致的「声明 `network`/`clipboard.read` 不告警但没人检查」与
+  「声明 `dialog`/`theme` 反被当未知权限告警」；新增守护测试（两个集合必须一致）。
+- **插件错误码透传**：`plugins:call` 不再把所有失败折叠成安装错误分类，插件后端返回的
+  JSON-RPC `code`/`data` 原样带给渲染层（`PluginCallResult.rpcCode`/`data`），
+  权限拒绝（-32001）、方法不存在（-32601）、内部错误（-32603）可区分。e2e 129 增加断言。
+- **e2e 134 去盲等**：`Home` 之后的断言改为条件等待；窗口缩放段先等布局宽度真的变化
+  （证明 ResizeObserver 已触发），再在覆盖「揭示重试窗口（≤4 帧）」的观察期内连续采样，
+  不再依赖固定 sleep。
+
+
 ## v5.2.1023 — 关于页横幅更新
 
 - 版本号升至 `5.2.1023`；AppImage 产物名变为
