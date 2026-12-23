@@ -695,10 +695,11 @@ const FileListComponent: React.FC<FileListProps> = ({
       className="file-list-container"
       style={{ width: "100%", height: "100%", position: "relative" }}
       onMouseDown={(e) => {
-        // 选择器窗口允许从条目上开始框选；默认仍需空白处按下（避免干扰单击/拖拽）
+        // 选择器窗口允许从条目上开始框选；默认仍需空白处或分组标题上按下
+        // （条目上按下保留给单击/拖拽；标题不是可选条目，允许从标题发起框选）
         if (
           allowBoxFromItems ||
-          !(e.target as HTMLElement).closest?.(".file-list-item, .file-group-header")
+          !(e.target as HTMLElement).closest?.(".file-list-item")
         ) {
           handleBackgroundMouseDown(e);
         }

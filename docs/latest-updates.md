@@ -1,5 +1,14 @@
 # 更新日志
 
+## v5.2.1027 — 分类标题区域可发起框选
+
+- 版本号升至 `5.2.1027`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1027.AppImage` / `HoshinekoFM-5.2.1027-size.AppImage`。
+- 修复 `FileList.tsx` 的 `onMouseDown` 误排除 `.file-group-header`：开启文件分类后，
+  在主窗口按住分类标题拖动不会出现选框。现在只排除 `.file-list-item`，保留
+  `onClick` 对分组标题的排除（单击标题不清空选中）。新增 e2e
+  `141-group-header-boxselect.test.cjs`。
+
 ## v5.2.1026 — 无头 e2e runner 清理宿主环境变量
 
 - 版本号升至 `5.2.1026`；AppImage 产物名变为
