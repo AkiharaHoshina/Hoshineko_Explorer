@@ -21,8 +21,6 @@ import hoshinaAvatar from '../../../assets/hoshina.jpg';
 import sbchildAvatar from '../../../assets/sbchild.jpg';
 import bhimio1Avatar from '../../../assets/bhimio1.jpg';
 import saoriAvatar from '../../../assets/saori.jpg';
-import bannerDark from '../../../assets/banner_dark.png';
-import bannerLight from '../../../assets/banner_light.png';
 
 // ══════════════════════════════════════════════════════════════════════
 // review 26 设置页面化：各分类页（settings://<cat>）。全部设置立即生效。
@@ -1138,6 +1136,19 @@ const CONTRIBUTORS: ReadonlyArray<{ name: string; avatar: string; url: string }>
   { name: 'bhimio1', avatar: bhimio1Avatar, url: 'https://github.com/bhimio1' },
 ];
 
+/** 测试阶段代号（关于页展示；正式版本号仍在 package.json 递增） */
+const TEST_STAGE = 'rebasic';
+
+/**
+ * 关于页版本展示：完整版本 `5.2.1029` → `rebasic(1029)`。
+ * 包版本/预检/更新比较仍使用数字版本，本函数只影响展示。
+ */
+function formatAboutVersion(version: string): string {
+  if (!version || version === '-') return '-';
+  const patch = version.split('.').pop() ?? version;
+  return `${TEST_STAGE}(${patch})`;
+}
+
 export const AboutSettings: React.FC = () => {
   const [version, setVersion] = useState<string>('-');
   useEffect(() => {
@@ -1147,31 +1158,16 @@ export const AboutSettings: React.FC = () => {
   }, []);
   return (
     <>
-      {/* 关于页横幅：位于页面标题（关于）与测试阶段行之间。
-          width/height 属性值 = 图片真实像素尺寸（assets/banner_dark.png / banner_light.png 1063×250）：
-          浏览器据此在**图片加载完成前**就按比例预留高度，避免解码后内容突然
-          变高导致的布局位移（CLS）。注意焦点滚动「宿主底部被裁」是另一件事
-          （Chromium 只滚内层 focusable），由 SettingsPage 的
-          handlePageFocusFollow 统一兜底，与本属性无关。 */}
-      <picture className="settings-about-banner-picture">
-        <source media="(prefers-color-scheme: dark)" srcSet={bannerDark} width={1063} height={250} />
-        <img
-          className="settings-about-banner"
-          src={bannerLight}
-          alt="Hoshineko"
-          width={1063}
-          height={250}
-          draggable={false}
-        />
-      </picture>
-      {/* review 29.2：测试阶段（Anyneko (Modular Experimental)）行位于版本之前，UI 与版本号行一致 */}
+      {/* 关于页横幅已移除（v5.2.1029）：样式与 assets/banner_*.png 源文件保留备用，
+          需要恢复时在此处按主题 picture 重新挂载即可。 */}
+      {/* review 29.2：测试阶段行位于版本之前，UI 与版本号行一致 */}
       <div className="settings-about-row">
         <span className="settings-row__label">{t('settings.beta_stage')}</span>
-        <span className="settings-about-version">Anyneko (Modular Experimental)</span>
+        <span className="settings-about-version">{TEST_STAGE}</span>
       </div>
       <div className="settings-about-row">
         <span className="settings-row__label">{t('settings.version')}</span>
-        <span className="settings-about-version">{version}</span>
+        <span className="settings-about-version">{formatAboutVersion(version)}</span>
       </div>
       {/* 贡献者：行标签 + 行下圆形头像按钮（图片铺满、可 Tab 聚焦，
           点击打开贡献者 GitHub 主页） */}

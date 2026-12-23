@@ -491,7 +491,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ path, isActive, onNa
     case 'shortcut': return <ShortcutSettings />;
     case 'i18n': return <I18nSettings />;
     case 'defaultrecovery': return <DefaultsSettings />;
-    case 'plugins': return <PluginsSettings onNavigate={onNavigate} />;
+    case 'plugins_legacy': return <PluginsSettings onNavigate={onNavigate} />;
     case 'about': return <AboutSettings />;
     case 'experimental': return <ExperimentalSettings />;
     default: return null;
@@ -535,7 +535,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ path, isActive, onNa
               20px/600 标题） */}
           <div className="object-panel-header">
             <Icon
-              name={SETTINGS_CATEGORIES.find((c) => c.id === parsed.cat)?.icon ?? 'settings'}
+              name={findSettingsCategory(parsed.cat)?.icon ?? 'settings'}
               className="object-panel-header-icon"
             />
             <div className="object-panel-title">{pageTitleOf(parsed)}</div>

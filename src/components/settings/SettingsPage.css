@@ -277,7 +277,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 关于页横幅：标题与测试阶段之间的整宽图片 */
+/* 关于页横幅：当前未挂载（v5.2.1029 移除），样式保留备用；
+   assets/banner_dark.png / banner_light.png 源文件同样保留。 */
 .settings-about-banner-picture {
   display: block;
   width: 100%;

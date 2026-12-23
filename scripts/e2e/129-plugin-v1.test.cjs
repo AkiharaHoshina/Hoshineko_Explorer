@@ -3,7 +3,7 @@
  *
  * 覆盖：
  * - manifest 校验与插件列表；
- * - settings://plugins 分类卡/页面；
+ * - settings://plugins_legacy 隐藏页面（主页无卡片，旧 settings://plugins 回落根页）；
  * - 启用后拉起 JS 后端（ELECTRON_RUN_AS_NODE + UDS + JSON-RPC）并进入 running；
  * - 侧边栏 contributes.sidebar 入口 → plugin:// 视图；
  * - Shadow DOM 内插件 UI（宿主注入 React/ui/后端桥）；
@@ -52,10 +52,33 @@ const h = require('./harness.cjs');
     await h.waitFor(win, `window.electron.pluginsList().then((l) => l.length === 1)`, { timeout: 5000 });
     h.assert.strictEqual(fs.existsSync(path.join(pluginRoot, 'dev.e2e.install')), false, '卸载应删除安装目录');
 
-    await h.openSettingsPage(win, /插件|外掛|Plugins|プラグイン/);
+    await h.openSettingsPage(win);
+    await h.waitFor(win, `!!document.querySelector('.settings-category-grid')`, { timeout: 8000 });
+    const pluginCards = (await h.js(win, `document.querySelectorAll('[data-settings-cat="plugins"], [data-settings-cat="plugins_legacy"]').length`)).value;
+    h.assert.strictEqual(pluginCards, 0, '设置主页不应再有插件设置卡片');
+
+    /** 经地址栏进入设置路径 */
+    const goto = async (target) => {
+      await h.clickEl(win, '.omnibar-trigger');
+      await h.waitFor(win, `!!document.querySelector('.omnibar.mode-edit .omnibar-input')`, { timeout: 8000 });
+      await h.setReactInput(win, '.omnibar.mode-edit .omnibar-input', target);
+      await h.key(win, 'Enter');
+      await h.sleep(200);
+    };
+
+    // 旧地址已移除：settings://plugins 归一回落设置根页
+    await goto('settings://plugins');
+    await h.waitFor(win, `!!document.querySelector('.settings-category-grid')`, { timeout: 8000 });
+    const oldRouteIsRoot = await h.js(win, `!document.querySelector('[data-plugin-id="dev.e2e.fake"]') && !!document.querySelector('.settings-category-grid')`);
+    h.assert.strictEqual(oldRouteIsRoot.value, true, '旧地址 settings://plugins 应回落设置根页');
+
+    // 新地址：仅经地址栏进入的隐藏插件设置页（面包屑与标题正常）
+    await goto('settings://plugins_legacy');
     await h.waitFor(win, `!!document.querySelector('[data-plugin-id="dev.e2e.fake"]')`, { timeout: 8000 });
     const pageTitle = (await h.js(win, `document.querySelector('.settings-page .object-panel-title')?.textContent ?? ''`)).value;
     h.assert.ok(/插件|外掛|Plugins|プラグイン/.test(pageTitle), `应进入插件设置页（实际 ${pageTitle}）`);
+    const crumb = (await h.js(win, `document.querySelector('.breadcrumb-item')?.textContent ?? ''`)).value;
+    h.assert.ok(/插件|外掛|Plugins|プラグイン/.test(crumb), `插件设置页面包屑应正确（实际 ${crumb}）`);
 
     // ── 2) 启用 → 后端启动（握手/心跳） ──
     await h.js(win, `window.electron.pluginsSetEnabled('dev.e2e.fake', true)`, true);

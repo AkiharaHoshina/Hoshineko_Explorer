@@ -18,7 +18,7 @@ const h = require('./harness.cjs');
     // 导航栏设置按钮 → settings:// 根（分类卡片页）
     await h.openSettingsPage(win);
     const cardCount = await h.js(win, `document.querySelectorAll('.settings-category-card').length`);
-    h.assert.strictEqual(cardCount.value, 10, '设置根页应有 10 张分类卡片（实验设置无常规入口，不渲染卡片）');
+    h.assert.strictEqual(cardCount.value, 9, '设置根页应有 9 张分类卡片（插件与实验设置无常规入口，不渲染卡片）');
 
     // 分类卡片 → 文件页（外观预览挂顶 + 行为 + 文件预览分区）
     await h.openSettingsPage(win, `/文件|Files/`);
@@ -67,41 +67,29 @@ const h = require('./harness.cjs');
     const aboutTitle = await h.js(win, `document.querySelector('.settings-page .object-panel-title')?.textContent ?? ''`);
     h.assert.ok(/关于|About/.test(aboutTitle.value), `关于页标题应显示（实际 ${aboutTitle.value}）`);
     // review 29.2：测试阶段（Beta）行位于版本行之前，UI 与版本号一致
+    const actualVersion = (await h.js(win, `window.electron.getVersion()`)).value;
+    const expectedVersion = `rebasic(${String(actualVersion).split('.').pop()})`;
+    await h.waitFor(
+      win,
+      `[...document.querySelectorAll('.settings-about-version')].some((el) => el.textContent === ${JSON.stringify(expectedVersion)})`,
+      { timeout: 5000 },
+    );
     const betaInfo = await h.js(win, `(() => {
       const rows = [...document.querySelectorAll('.settings-about-row')];
       const betaIdx = rows.findIndex((r) => /测试阶段|Beta Stage/.test(r.textContent ?? ''));
       const verIdx = rows.findIndex((r) => /版本|Version/.test(r.textContent ?? ''));
       const betaVal = betaIdx >= 0 ? (rows[betaIdx].querySelector('.settings-about-version')?.textContent ?? '') : '';
-      return { betaIdx, verIdx, betaVal };
+      const verVal = verIdx >= 0 ? (rows[verIdx].querySelector('.settings-about-version')?.textContent ?? '') : '';
+      return { betaIdx, verIdx, betaVal, verVal };
     })()`);
     h.assert.ok(betaInfo.value.betaIdx >= 0 && betaInfo.value.betaIdx < betaInfo.value.verIdx, `测试阶段行应位于版本行之前（实际 ${JSON.stringify(betaInfo.value)}）`);
-    h.assert.strictEqual(betaInfo.value.betaVal, 'Anyneko (Modular Experimental)', `测试阶段值应为 Anyneko (Modular Experimental)（实际 ${betaInfo.value.betaVal}）`);
+    h.assert.strictEqual(betaInfo.value.betaVal, 'rebasic', `测试阶段值应为 rebasic（实际 ${betaInfo.value.betaVal}）`);
+    h.assert.strictEqual(betaInfo.value.verVal, expectedVersion, `关于页版本应显示 ${expectedVersion}（实际 ${betaInfo.value.verVal}）`);
 
-    // 关于页横幅：暗色/亮色各用一张图，由 prefers-color-scheme 选择
-    const readBanner = `(() => {
-      const pic = document.querySelector('.settings-about-banner-picture');
-      const img = pic?.querySelector('img');
-      const source = pic?.querySelector('source');
-      return {
-        hasPicture: !!pic,
-        media: source?.getAttribute('media') ?? '',
-        src: img?.currentSrc ?? '',
-        width: img?.naturalWidth ?? 0,
-        dark: matchMedia('(prefers-color-scheme: dark)').matches,
-      };
-    })()`;
-    await h.waitFor(win, `document.querySelector('.settings-about-banner')?.complete === true`, { timeout: 5000 });
-    await h.js(win, `window.electron.setThemeSource('dark')`, true);
-    await h.waitFor(win, `matchMedia('(prefers-color-scheme: dark)').matches && /banner_dark/.test(document.querySelector('.settings-about-banner')?.currentSrc ?? '')`, { timeout: 5000 });
-    const darkBanner = (await h.js(win, readBanner)).value;
-    h.assert.strictEqual(darkBanner.media, '(prefers-color-scheme: dark)');
-    h.assert.ok(/banner_dark/.test(darkBanner.src), `暗色应使用 banner_dark（实际 ${darkBanner.src}）`);
-    h.assert.strictEqual(darkBanner.width, 1063, `横幅真实宽度应为 1063（实际 ${darkBanner.width}）`);
-
-    await h.js(win, `window.electron.setThemeSource('light')`, true);
-    await h.waitFor(win, `!matchMedia('(prefers-color-scheme: dark)').matches && /banner_light/.test(document.querySelector('.settings-about-banner')?.currentSrc ?? '')`, { timeout: 5000 });
-    const lightBanner = (await h.js(win, readBanner)).value;
-    h.assert.ok(/banner_light/.test(lightBanner.src), `亮色应使用 banner_light（实际 ${lightBanner.src}）`);
+    // 关于页横幅已移除（源文件与样式保留）：DOM 不应再有 banner 节点
+    const banner = await h.js(win, `({ picture: !!document.querySelector('.settings-about-banner-picture'), img: !!document.querySelector('.settings-about-banner') })`);
+    h.assert.strictEqual(banner.value.picture, false, '关于页不应再渲染横幅 picture');
+    h.assert.strictEqual(banner.value.img, false, '关于页不应再渲染横幅 img');
   });
 
   h.finish();

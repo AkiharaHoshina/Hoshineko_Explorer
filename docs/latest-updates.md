@@ -1,5 +1,20 @@
 # 更新日志
 
+## v5.2.1029 — rebasic 版本展示 / 移除关于页横幅 / 插件设置移至隐藏地址
+
+- 版本号升至 `5.2.1029`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1029.AppImage` / `HoshinekoFM-5.2.1029-size.AppImage`。
+- **测试阶段改为 `rebasic`**：关于页「测试阶段」显示 `rebasic`，「版本」显示
+  `rebasic(1029)`（取 `package.json` 版本最后一段）；包版本仍按 5.2.x 每次修改 +1，
+  AppImage 文件名、单实例预检与更新比较继续使用数字版本。规则已写入 `AGENTS.md`。
+- **移除关于页横幅**：`AboutSettings` 删除 `<picture>` 节点，`assets/banner_dark.png`
+  与 `assets/banner_light.png` 源文件及 `.settings-about-banner*` 样式保留并在代码旁注释说明。
+- **插件设置入口隐藏**：从 `SETTINGS_CATEGORIES` 移除 `plugins` 卡片，新增隐藏分类
+  `settings://plugins_legacy`（`EXTRA_SETTINGS_CATEGORIES`）；旧地址 `settings://plugins`
+  不再接受，解析回落设置根页。面包屑与页面标题图标改用 `findSettingsCategory` 识别隐藏分类。
+- e2e：`04`（版本/rebasic/无横幅）、`129`（隐藏入口/旧地址回落/新地址进入）、
+  `103`（主页 9 张卡片）同步更新。
+
 ## v5.2.1028 — 点击分类标题清空选中
 
 - 版本号升至 `5.2.1028`；AppImage 产物名变为

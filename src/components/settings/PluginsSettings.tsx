@@ -1,5 +1,5 @@
 /**
- * 插件管理页（settings://plugins，v5.x 插件 v1）。
+ * 插件管理页（settings://plugins_legacy，v5.x 插件 v1；旧地址 settings://plugins 已移除）。
  *
  * 列出插件、启停、打开视图、运行命令、编辑 `contributes.settings`
  * （写 `plugins.<id>.*`，主进程是唯一写者）。

@@ -10,7 +10,7 @@ import type { IFile } from "../types/files";
 import { createAddressBarDropHandler } from "../utils/addressBarDrop";
 import { isPinReorderDragActive } from "../utils/pinReorderDrag";
 import { isSearchPath, parseSearchPath } from "../utils/searchPath";
-import { isSettingsPath, parseSettingsPath, SETTINGS_CATEGORIES } from "../utils/settingsPath";
+import { findSettingsCategory, isSettingsPath, parseSettingsPath } from "../utils/settingsPath";
 import { isPluginPath, parsePluginPath } from "../utils/pluginPath";
 import { isObjectsPath, parseObjectsPath, buildObjectsPath, OBJECTS_CLASS_LABEL } from "../utils/objectsPath";
 import { isObjectSearchPath, parseObjectSearchPath, objectSearchBasePath } from "../utils/objectSearchPath";
@@ -709,7 +709,7 @@ export const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
   // 目录，段不接收拖放。所有 hooks 已执行。
   if (isSettingsVirtual && parsedSettings) {
     const cat = parsedSettings.cat !== null
-      ? SETTINGS_CATEGORIES.find((c) => c.id === parsedSettings.cat)
+      ? findSettingsCategory(parsedSettings.cat)
       : null;
     return (
       <div

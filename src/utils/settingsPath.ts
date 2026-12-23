@@ -34,7 +34,6 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
   { id: 'shortcut', labelKey: 'settings.cat_shortcut', icon: 'bolt' },
   { id: 'i18n', labelKey: 'settings.cat_i18n', icon: 'translate' },
   { id: 'defaultrecovery', labelKey: 'settings.cat_defaults', icon: 'restart_alt' },
-  { id: 'plugins', labelKey: 'settings.cat_plugins', icon: 'extension' },
   { id: 'about', labelKey: 'settings.cat_about', icon: 'info' },
 ];
 
@@ -44,6 +43,9 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
  * 解析/面包屑/标题都会识别，但不出现在卡片网格与设置搜索索引里。
  */
 export const EXTRA_SETTINGS_CATEGORIES: SettingsCategory[] = [
+  // 插件管理页（v5.2.1029）：从设置主页隐藏，仅可经地址栏 settings://plugins_legacy 进入；
+  // 旧地址 settings://plugins 不再接受（不设别名，解析回落设置根页）。
+  { id: 'plugins_legacy', labelKey: 'settings.cat_plugins', icon: 'extension' },
   { id: 'experimental', labelKey: 'settings.cat_experimental', icon: 'science' },
 ];
 
