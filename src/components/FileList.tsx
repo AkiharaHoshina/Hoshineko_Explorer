@@ -717,11 +717,9 @@ const FileListComponent: React.FC<FileListProps> = ({
       }}
       onClick={(e) => {
         const clickTarget = e.target as HTMLElement;
-        if (
-          !clickTarget.closest(
-            ".file-list-item, .file-group-header",
-          )
-        ) {
+        // 条目外（空白处与分组头）点击 = 清空选中：分组头是分类显示
+        // 区域、无独立条目语义；右键菜单语义见 onContextMenu
+        if (!clickTarget.closest(".file-list-item")) {
           // 滚动条上的点击（含拖动滚动条后 mouseup 合成的 click）
           // 不视为空白处点击——滚动不应取消选中（与框选守卫同源：
           // 见 useRubberBandSelection.isPointerOnScrollbar）

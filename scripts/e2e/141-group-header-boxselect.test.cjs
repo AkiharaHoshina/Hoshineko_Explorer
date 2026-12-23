@@ -3,7 +3,7 @@
  *
  * 开启文件分类后，主窗口允许在 `.file-group-header` 上按下并拖拽出选框
  * （此前 mousedown 把标题和条目一起排除，导致从标题按下无法框选）；
- * 同时保留单击标题不清空选中集的原有语义。
+ * 单击分类标题（不拖拽）应与点击空白处一致，清空当前选中集。
  */
 const fs = require('fs');
 const path = require('path');
@@ -12,7 +12,7 @@ const h = require('./harness.cjs');
 (async () => {
   await h.setupApp();
 
-  await h.run('141 分类标题区域可发起框选且单击标题不清空选中', async () => {
+  await h.run('141 分类标题区域可发起框选且单击标题清空选中', async () => {
     const dir = h.tempDir('hoshineko-e2e-group-box-');
     fs.mkdirSync(path.join(dir, 'subfolder'), { recursive: true });
     h.makeFileTree(dir, {
@@ -34,7 +34,7 @@ const h = require('./harness.cjs');
     await h.waitFor(win, `!!document.querySelector('.file-list-item[data-path="${dir}/a.txt"]')`, { timeout: 15000 });
     await h.sleep(500);
 
-    // 先选中 a.txt，验证单击（不拖拽）标题不会改变选中集
+    // 先选中 a.txt，验证单击（不拖拽）标题与点击空白处一致：清空选中集
     await h.clickEl(win, `.file-list-item[data-path="${dir}/a.txt"]`);
     await h.waitFor(
       win,
@@ -51,15 +51,19 @@ const h = require('./harness.cjs');
     const hx = header.value.x + 24;
     const hy = header.value.y + header.value.h / 2;
     await h.clickAt(win, hx, hy);
-    await h.sleep(200);
+    await h.waitFor(
+      win,
+      `document.querySelectorAll('.file-list-item.selected').length === 0`,
+      { timeout: 5000 },
+    );
     const selectedAfterHeaderClick = await h.js(
       win,
       `[...document.querySelectorAll('.file-list-item.selected')].map((el) => el.dataset.path)`,
     );
     h.assert.deepStrictEqual(
       selectedAfterHeaderClick.value,
-      [`${dir}/a.txt`],
-      '单击分类标题不应清空选中集',
+      [],
+      '单击分类标题应清空选中集',
     );
 
     // 从标题按下并向下拖到第一个条目：应出现选框并选中条目

@@ -1,5 +1,14 @@
 # 更新日志
 
+## v5.2.1028 — 点击分类标题清空选中
+
+- 版本号升至 `5.2.1028`；AppImage 产物名变为
+  `HoshinekoFM-5.2.1028.AppImage` / `HoshinekoFM-5.2.1028-size.AppImage`。
+- 修复 `FileList.tsx` 的 `onClick` 仍把 `.file-group-header` 排除在“空白点击”
+  之外的问题：有选中项时点击分类标题无反应。现在 `onClick` 只排除
+  `.file-list-item`，点击分类标题与点击空白处一致清空选中；右键仍走背景菜单。
+- e2e `141-group-header-boxselect.test.cjs` 的标题单击断言改为清空选中。
+
 ## v5.2.1027 — 分类标题区域可发起框选
 
 - 版本号升至 `5.2.1027`；AppImage 产物名变为
